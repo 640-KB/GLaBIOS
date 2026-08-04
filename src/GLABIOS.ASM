@@ -299,6 +299,7 @@ EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
+EKB_INT_16_CHK_AH	=	0		; check for function AH < 10h (+5 bytes)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -5881,6 +5882,7 @@ ROM_CHECKSUM ENDP
 ; Attempt to determine how much RAM is installed using MEM_ADDR_TEST for 
 ; more reliable memory detection.
 ;
+; Input: DS = BDA
 ; Output: Memory count to console
 ; Clobbers: Everything except DS
 ;
@@ -5888,11 +5890,8 @@ ROM_CHECKSUM ENDP
 ; http://minuszerodegrees.net/5160/problems/5160_known_problems_issues.htm
 ; http://minuszerodegrees.net/5160/problems/5160_ram_size_flaw.htm
 ;----------------------------------------------------------------------------;
-DETECT_MEMORY PROC
 			ASSUME DS:_BDA, ES:NOTHING
-	PUSH	DS
-	MOV	AX, SEG _BDA
-	MOV	DS, AX
+DETECT_MEMORY PROC
 
 ;----------------------------------------------------------------------------;
 ; 5150 or MAX_RAM_AUTO: get MAX RAM from MEM_SZ_PC
@@ -6055,7 +6054,6 @@ TD_MEM_CLEAR_DONE:
 ;----------------------------------------------------------------------------;
 ; Done with DETECT_MEMORY
 ;
-	POP	DS
 	RET
 
 ;----------------------------------------------------------------------------;
@@ -6073,8 +6071,10 @@ TD_MEM_CLEAR_DONE:
 ;----------------------------------------------------------------------------;
 ; Input:
 ; 	DL = 0 if no parity error, bit 7 or 6 set if error
+;	CX = pattern checked (from MEM_TEST)
 ;
 DETECT_MEMORY_ERR:
+	XCHG	AX, CX				; AX = pattern checked
 			IF ARCH_TYPE EQ ARCH_TD3300
 	PUSH	SI					; preserve SI for TD3300_MEM_CLEAR
 			ENDIF
@@ -6175,6 +6175,7 @@ MEM_TEST PROC
 ;	AX = pattern to write
 ; 	ES = segment for test
 ; Output:
+;	CX = pattern to write
 ;	ZF and AX = 0 if pass, NZ if fail
 ;
 ; Clobbers: AX, CX, DI
@@ -6591,10 +6592,11 @@ L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
 			IF EKB_INT_SR EQ 1 AND (ARCH_TYPE NE ARCH_TD3300 AND KB_EXT_RELOCATE EQ 0)
 ;----------------------------------------------------------------------------;
 ; Handle SysRq key [2/2] (here if not ARCH_TD3300 and not KB_EXT_RELOCATE)
+; Input: [SI] = KB_FLAGS2
 ;----------------------------------------------------------------------------;
 EKB_INT_SYSRQ_2 PROC
 			ASSUME DS:_BDA
-	MOV	KB_FLAGS2, AL			; save KB flag
+	MOV	[SI], AL				; save KB flag
 	MOV	AL, EOI 				; End of Interrupt OCW
 	OUT	INT_P0, AL				; write EOI to port 0
 	MOV	AH, 85H				; System Request Key Pressed fn
@@ -7656,6 +7658,7 @@ INT_09 PROC
 	MOV	DX, CS					; ES = BIOS code segment
 	MOV	ES, DX
 	MOV	AL, AH					; AL = original scan code
+	MOV	SI, OFFSET KB_FLAGS2			; SI = KB_FLAGS2
 			IF KB_EXT EQ 1
 			IF EKB_INT_15 EQ 1
 	CALL	EKB_INT_15_4F				; call keyboard intercept
@@ -7663,7 +7666,7 @@ INT_09 PROC
 			ENDIF
 	CMP	AL, 0FFH 					; check for Detection Error/Overrun
 	JE	INT_KB_MEEP_DONE				; if overrun, meep and exit
-	MOV	SI, OFFSET KB_FLAGS2			; SI = KB_FLAGS2
+
 	MOV	DX, _KB_FLAGS				; DL=KB_FLAGS1, DH=KB_FLAGS2
 
 			IF KB_EXT EQ 1
@@ -8221,6 +8224,10 @@ INT_KB_ICNS_BREAK:
 	AND	_KB_FLAGS2, AL
 	JMP	SHORT	INT_KB_DONE_3
 INT_KB_ICNS_MAKE:
+			IF ARCH_TYPE EQ ARCH_5160 OR ARCH_TYPE EQ ARCH_5150
+	TEST	DH, AL					; key already held?
+	JNZ	INT_KB_DONE_3				; do not repeat set (OEM behavior)
+			ENDIF
 	OR	_KB_FLAGS2, AL				; set flag in KB_FLAGS2
 
 ;----------------------------------------------------------------------------;
@@ -13598,6 +13605,7 @@ EKB_CHK_FAKE_SHIFTS:
 EKB_INT_EXIT_CLR_E0:				; cleared by INT_KB_DONE
 EKB_INT_EXIT:
 	MOV	_EKB_FLAGS, BX			; save BL=EKB_FLAGS1, BH=EKB_FLAGS2
+EKB_INT_EXIT_NO_BX:
 	POP	CX
 	JMP	INT_KB_DONE				; clear E0/E1, EOI and exit INT
 
@@ -13727,7 +13735,7 @@ EKB_INT_15_4F PROC
 	MOV	AH, 04FH				; Keyboard Intercept hook
 	STC						; preset CF if no intercept
 	INT	15H					; if NC, INT 9h ignores keystroke
-	JNC	EKB_INT_EXIT_CLR_E0		; exit if key was intercepted
+	JNC	EKB_INT_EXIT_NO_BX		; exit if key was intercepted
 	MOV	AH, AL				; restore AH
 	RET
 EKB_INT_15_4F ENDP
@@ -13806,10 +13814,17 @@ KB_READ_SCAN ENDP
 			ASSUME DS:_BDA
 EKB_INT_16 PROC
 	JE	INT_16_5			; AH = 5 - Keyboard Buffer Write
+			IF EKB_INT_16_CHK_AH EQ 1
+	CMP	AH, 10H
+	JE	INT_16_10			; AH = 10 - Wait for keystroke and read
+	JB	EKB_INT_16_RET		; AH < 10 - Command not valid
+			ENDIF
 	CMP	AH, 12H
 	JE	INT_16_12 			; AH = 12 - Get shift status
 	JA	EKB_INT_16_RET		; AH > 12 - Not valid, exit
+			IF EKB_INT_16_CHK_AH EQ 0
 	JNP	INT_16_10			; AH = 10 - Wait for keystroke and read
+			ENDIF
 						; AH = 11 - Get keystroke status
 
 ;----------------------------------------------------------------------------;
