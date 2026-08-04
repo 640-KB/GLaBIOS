@@ -190,9 +190,12 @@ CGA_SNOW_REMOVE	=	3		; 0: Snow, Normal Flashing, Fastest
 
 ;----------------------------------------------------------------------------;
 ; Extended Keyboard support
+; May be specified on MASM command line using /DKB_EXT_EN=1 or 0
 ;
-	IFNDEF KB_EXT
-KB_EXT		=	1		; Enable Extended Keyboard support
+	IFNDEF KB_EXT_EN
+KB_EXT		=	1		; Enable Extended Keyboard support by default
+	ELSE
+KB_EXT		=	0+KB_EXT_EN	; Enable from command line switch
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -421,10 +424,10 @@ RAM_DIGITS		=	4			; display RAM as four digits
 ;POST_TEST_PIC_REG	=	0			; PIC reg tests (+8 bytes)
 		ENDIF
 		IF KB_EXT EQ 1
-;FDC_ENABLE		=	0			; optionally remove FDC to enable
-							;  EXT_KB if using GLaDISK for floppy
-;ROM_SIZE		=	9			; OR extend ROM size to 9K
-;DETECT_GAM		=	0			; disable if extended ROM size
+;ROM_SIZE		EQU	9			; optionally extend ROM size to 9K
+;FDC_ENABLE		=	0			; OR remove FDC to enable EXT_KB
+							;  if using GLaDISK for floppy
+DETECT_GAM		=	0			; disable if extended ROM size
 POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
 		ENDIF
 
@@ -1908,7 +1911,7 @@ NMI	RECORD	NMIE:1, NMIX:7
 VID_STAT	RECORD	VSX:4, VSVS:1, VSPE:1, VSPT:1, VSHS:1
 
 ;----------------------------------------------------------------------------;
-; HGC/Hercules Video - Port 3DA Status Register
+; HGC/Hercules Video - Port 3BA Status Register
 ;----------------------------------------------------------------------------;
 ; 84218421
 ; 7       |			- HGSYN	vertical sync
@@ -3439,9 +3442,9 @@ TOP_BANNER	DB	LF
 		DB	0				; null terminate BANNER string
 				ENDIF
 TAG0		DB	'Reboot the Past'
-				IF RANDOM_TAGLINE EQ 1
-		DB	0				; null terminate TAG0 string
-				ENDIF
+;				IF RANDOM_TAGLINE EQ 1
+;		DB	0				; null terminate TAG0 string
+;				ENDIF
 COPYRIGHT	DB	CR, LF
 		DB	'(C) ', COPY_YEAR, ' '
 		DB	'640KB Released under GPLv3'
@@ -3450,44 +3453,37 @@ COPYRIGHT	DB	CR, LF
 
 BIOS_TOP 	ENDP
 
-;----------------------------------------------------------------------------;
-; Write a space char to console
-;----------------------------------------------------------------------------;
-SPACE PROC
-	PUSH	AX				; no clobbery AX
-	MOV	AX, DBW <0EH, ' '>	; AH = 0Eh, AL = space char
-	JMP	INT_10H_RET			; INT 10H, POP AX and RET
-SPACE ENDP
-
 		IF FEATURE_BYTES EQ 1
 ;----------------------------------------------------------------------------;
 ; GLaBIOS build feature bytes (4)
 ;----------------------------------------------------------------------------;
-BYTES_HERE	FEAT
-			IF EARLY_INIT NE 0
-		ORG	0E05BH - 8 - SIZE FEAT_BYTES
-			ELSE
-		ORG	0E05BH - 6 - SIZE FEAT_BYTES
-			ENDIF
-FEAT:
 	FEAT_BYTES <>			; encode build options
 		ENDIF
 
+BYTES_HERE	BOOT_WARM
+
+;----------------------------------------------------------------------------;
+; Align BOOT_WARM to start of BOOT offset (0E05BH)
+;
+			IF EARLY_INIT NE 0
+		ORG	0E05BH - 7				; + space for JMP WARM_INIT
+			ELSE
+		ORG	0E05BH - 5
+			ENDIF
+
 ;----------------------------------------------------------------------------;
 ; Set WARM boot flag and boot
+; Input:
+;	DS = BDA
+;	SI = KB_FLAGS2 (18H) from INT_09
 ;----------------------------------------------------------------------------;
-BYTES_HERE	BOOT_WARM
-			IF EARLY_INIT NE 0		; adjust offset from BIOS
-		ORG	0E05BH - 8
-			ELSE
-		ORG	0E05BH - 6
-			ENDIF
+_KB_WARM_F	EQU	WORD PTR [SI][WARM_FLAG-KB_FLAGS2]
 BOOT_WARM	PROC NEAR
 			ASSUME DS:_BDA
 			IF BOOT_TEMP_WARM			; if not COLD boot only
-	MOV	WARM_FLAG, WARM_BOOT			; set warm boot flag
+	MOV	_KB_WARM_F, WARM_BOOT			; set warm boot flag
 			ELSE
-	MOV	WARM_FLAG, COLD_BOOT			; clear warm boot flag
+	MOV	_KB_WARM_F, COLD_BOOT			; clear warm boot flag
 			ENDIF
 			IF EARLY_INIT NE 0
 	JMP	SHORT WARM_INIT				; skip early cold init
@@ -4161,9 +4157,9 @@ PIC_INT_TEST ENDP
 ;      011		- M:  Mode 3, Square Wave
 ;         0		- BCD: 0
 ;----------------------------------------------------------------------------;
-	MOV	AL, PIT_CW <0, 11B, 3>	; Control Word: Select Counter(SC): 1
+	MOV	AL, PIT_CW <0, 11B, 3>	; Control Word: Select Counter(SC): 0
 						;   Format(RW): 11b (Read/Write 2xR/2xW)
-						;   Mode(M): 2 (Rate Gen), BCD: 0 (Binary)
+						;   Mode(M): 3 (Square), BCD: 0 (Binary)
 	OUT	PIT_CTRL, AL
 	PUSH	CS				; I/O delay and set up for DS = CS below
 
@@ -6096,8 +6092,8 @@ DETECT_MEMORY_ERR:
 	PRINT_SZ  NMI_ERR_PAR			; print 'PARITY'
 	JMP	SHORT DETECT_MEMORY_ERR_DONE
 DETECT_MEMORY_ERR_2:
-	XCHG	AX, DI				; restore failed bit pattern
 	CALL	SPACE
+	XCHG	AX, DI				; restore failed bit pattern
 	CALL	WORD_HEX
 DETECT_MEMORY_ERR_DONE:
 	POST_COL_END
@@ -6712,7 +6708,7 @@ INT_19_IPL_FAIL:
 ;
 ; This may be re-vectored to ROM BASIC, if present.
 ;
-; Size: 18 bytes
+; Size: 13 bytes
 ;----------------------------------------------------------------------------;
 INT_18 PROC
 	PRINT_SZ  BOOT_FAIL			; print boot failure string
@@ -7390,6 +7386,9 @@ POST_V20		DB	'V20'
 POST_LPT		DB	'LPT',  0
 POST_COM		DB	'COM',  0
 POST_FDD		DB	'FDD',  0
+					IF POST_HD_COUNT EQ 1
+POST_HDD		DB	'HDD',  0
+					ENDIF
 POST_LSEP		DB	POST_L, 0
 
 ;----------------------------------------------------------------------------;
@@ -7398,7 +7397,10 @@ POST_LSEP		DB	POST_L, 0
 ;
 NMI_ERR_IO		DB	'IO'				; NMI I/O Error string
 		IF KB_EXT EQ 1
-NMI_ERR_PAR		DB	'PAR'				; NMI Parity Error (abbrev.)
+NMI_ERR_PAR		DB	'PA'				; NMI Parity Error (abbrev.)
+			IF UNITS_IEC NE 1
+			DB	'R'
+			ENDIF
 		ELSE
 NMI_ERR_PAR		DB	' PARITY'			; NMI Parity Error
 		ENDIF
@@ -9778,11 +9780,6 @@ SET_CURSOR PROC
 	PUSH	AX
 	XCHG	AX, CX			; CX = cursor type
 	MOV	AH, 1				; INT 10H set cursor type
-
-;----------------------------------------------------------------------------;
-; Call INT 10H, POP AX and RET (used by SPACE PROC to save bytes)
-;
-INT_10H_RET:
 	INT	10H
 	POP	AX
 	RET
@@ -12018,13 +12015,11 @@ NIB_HEX PROC
 ; Clobbers AH
 ;--------------------------------------------------------------------------
 OUT_CHAR PROC
-	;PUSH	AX				; (necessary?)
 	PUSH	BX
 	MOV	BH, 0				; video page = 0 (preserve flags)
 	MOV	AH, 0EH			; Write AL to screen tty mode
 	INT	10H				; send to console
 	POP	BX
-	;POP	AX
 	RET
 
 OUT_CHAR ENDP
@@ -12032,6 +12027,15 @@ NIB_HEX ENDP
 BYTE_HEX ENDP
 WORD_HEX ENDP
 DWORD_HEX ENDP
+
+;----------------------------------------------------------------------------;
+; Write a space char to console
+; Clobbers AX
+;----------------------------------------------------------------------------;
+SPACE PROC
+	MOV	AL, VID_SP
+	JMP	SHORT OUT_CHAR
+SPACE ENDP
 
 			IF KB_EXT EQ 1
 ;----------------------------------------------------------------------------;
@@ -12176,10 +12180,6 @@ CAS_CRC_SHIFT:
 	RET
 CAS_CRC_ADD ENDP
 			ENDIF			; IF CASSETTE EQ 1
-
-					IF POST_HD_COUNT EQ 1
-POST_HDD		DB	'HDD',  0
-					ENDIF
 
 BYTES_HERE	INT_12
 
@@ -12923,8 +12923,10 @@ HELLO_RAND_TAGLINE PROC
 	AND	AX, MASK GRND		; only random bits (WORD aligned)
 	XCHG	AX, SI			; SI = string offset table
 	MOV	SI, CS:TAGS[SI]		; SI = chosen tagline offset
+	JZ	HELLO_TAG0			; if TAG0, COPYRIGHT already contiguous
 	PRINT_SZ  SI			; display tagline
 	MOV	SI, OFFSET COPYRIGHT	; display copyright message
+HELLO_TAG0:
 	JMP	NEAR PTR OUTLN_SZ		; write and RET
 
 ;----------------------------------------------------------------------------;
