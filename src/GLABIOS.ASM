@@ -10726,7 +10726,7 @@ INT_10_8_CHK_CGA:
 	MOV	AX, ES:[DI]
 	STI
 	POP	DX
-	JMP	SHORT INT_10_8_FAST
+	RET
 
 INT_10_8_NOT_CGA:
 			ENDIF
@@ -11202,24 +11202,18 @@ INT_10_9 ENDP
 INT_10_B PROC
 	PUSH	AX
 	MOV	AL, VID_COLOR			; get current color byte
+	MOV	AH, BL				; AH = working color value (save BX)
 	TEST	BH, BH				; set BG/border or palette?
 	JNZ	INT_10_B_SET_PAL			; jump if set palette
 INT_10_B_SET_COL:
-	AND	AL, MASK CGPH OR MASK CGPL	; isolate current palette
-	AND	BL, 00011111B			; isolate color bits
-	JMP	SHORT INT_10_B_DONE
+	AND	AX, DBW <00011111B, MASK CGPH OR MASK CGPL> ; AL = current palette bits
+	JMP	SHORT INT_10_B_DONE		; AH = color bits
 INT_10_B_SET_PAL:
-	AND	AL, NOT MASK CGPL			; clear palette bit
-	AND	BL, 00000001B			; isolate palette selector bit
-			IF CPU_TYPE	EQ CPU_V20
-	ROR	BL, 3					; move low bit into bit 5
-			ELSE
-		REPT	3
-	ROR	BL, 1					; move low bit into bit 5
-		ENDM
-			ENDIF
+	AND	AX, DBW <1B, LOW (NOT MASK CGPL)> ; AL = palette bit, AH = pal 0 or 1
+	NEG	AH					; AH = 00H or FFH
+	AND	AH, MASK CGPL			; AH = 00H or palette bit
 INT_10_B_DONE:
-	OR	AL, BL				; combine bytes
+	OR	AL, AH				; combine bytes
 	MOV	VID_COLOR, AL			; save to BDA
 	PUSH	DX
 	MOV	DX, VID_PORT
@@ -12681,7 +12675,7 @@ CAS_READ_HEADER_START:
 	MOV	CX, BHB < 1000 >		; timeout is 1000 bytes, in half bits
 CAS_READ_HEADER_LOOP:
 	TEST	_CAS_BIOS_BREAK, MASK KBRK; Test BIOS break flag
-	JNZ	CAS_READ_ERR_1		; Break key was hit
+	JNZ	CAS_READ_ERR_HDR		; Break key was hit
 	CALL	CAS_READ_CYCLE		; loop until bit detected or timeout
 	LOOPZ	CAS_READ_HEADER_LOOP
 	JCXZ	CAS_READ_ERR		; return with general error
@@ -12698,8 +12692,7 @@ CAS_READ_HEADER_LOOP:
 	MOV	CX, BHB < 32 >		; leader must be at least 32 bytes
 CAS_READ_HEADER_LOOP_1:
 	TEST	_CAS_BIOS_BREAK, MASK KBRK	; Test BIOS break flag
-CAS_READ_ERR_1:				; (short jump hack)
-	JNZ	CAS_READ_ERR		; exit if break key was hit
+	JNZ	CAS_READ_ERR_HDR		; exit if break key was hit
 
 ;----------------------------------------------------------------------------;
 ; Read cycle transition, start over if error
@@ -12750,7 +12743,7 @@ CAS_READ_BLOCKS PROC
 	MOV	BH, 0				; loop 256 bytes
 CAS_READ_BLOCK_LOOP:
 	TEST	_CAS_BIOS_BREAK, MASK KBRK	; Test BIOS break flag
-	JNZ	CAS_READ_ERR		; exit if break key was hit
+	JNZ	CAS_READ_ERR_EXIT		; exit if break key was hit
 	CALL	CAS_READ_BYTE		; read next full byte
 	MOV	AH, 2				; data error
 	JC	CAS_READ_EXIT		; exit if error
@@ -12762,11 +12755,11 @@ CAS_READ_BLOCK_LOOP:
 ;----------------------------------------------------------------------------;
 ; CX is 0, DX > 0 - done reading bytes, skip the remaining padding bytes
 ;
-	MOV	CL, BH			; CX = remaining bytes to read
 CAS_READ_BLOCK_PAD:
 	CALL	CAS_READ_BYTE		; read next full byte
-	JC	CAS_READ_ERR		; exit if error
-	LOOP	CAS_READ_BLOCK_PAD
+	JC	CAS_READ_ERR_EXIT		; exit if error
+	DEC	BH				; BH = remaining bytes to read
+	JNZ	CAS_READ_BLOCK_PAD
 
 ;----------------------------------------------------------------------------;
 ; Verify CRC - read CRC bytes and compare to known residue
@@ -12775,7 +12768,7 @@ CAS_READ_BLOCK_PAD:
 ;
 CAS_READ_VERIFY_CRC:
 	CALL	CAS_READ_WORD		; read final two CRC bytes, adding to CRC
-	JC	CAS_READ_ERR		; 
+	JC	CAS_READ_ERR_EXIT		; do not retry and exit w/read bytes in DX
 	CMP	_CAS_CRC, CAS_CRC_RES	; is expected CRC-CCITT residue (01D0Fh)?
 	MOV	AH, 1				; CRC error
 	JNE	CAS_READ_EXIT
@@ -12787,13 +12780,24 @@ CAS_READ_VERIFY_CRC:
 CAS_READ_BLOCKS ENDP
 
 ;----------------------------------------------------------------------------;
-; General / timeout error
+; Retryable error
 ;
-CAS_READ_ERR PROC
+CAS_READ_ERR:
 	DEC	BP				; dec retry counter
 	JNZ	CAS_READ_HEADER_START	; if not 0, retry header read
+
+;----------------------------------------------------------------------------;
+; Header error, no retry. Return DX (bytes read) as 0.
+;
+CAS_READ_ERR_HDR:
+	POP	CX				; restore counter
+	PUSH	CX				; set as DX so bytes read = 0
+
+;----------------------------------------------------------------------------;
+; General / timeout error. Return DX as number of bytes read.
+;
+CAS_READ_ERR_EXIT:
 	MOV	AH, 4				; general/timeout error
-CAS_READ_ERR ENDP
 
 ;----------------------------------------------------------------------------;
 ; Re-enable interrupts, set return values
@@ -14654,9 +14658,9 @@ INT_05 PROC
 	MOV	AL, 1					; print status = 1 (in progress)
 	SCASB						; is in progress already?
 	JZ	INT_05_EXIT				; if so, exit
-	STI						; Interrupts should be okay now
 	DEC	DI					; undo earlier SCASB increment
 	STOSB						; update status to 1
+	STI						; Interrupts should be okay now
 	PUSHX	BX, CX, DX				; preserve working registers
 	MOV	AH, 0FH				; get video state (columns)
 	INT	10H					; AH = screen columns, BH = page
