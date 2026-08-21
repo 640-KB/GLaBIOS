@@ -111,10 +111,10 @@ TURBO_REV		EQU	2			; reversed PPI (0=turbo, 1=normal)
 ;
 VER_NAME		EQU	'GLaBIOS'
 	IFNDEF VER_NUM
-VER_NUM		EQU	'0.8b6'		; (max 5 chars)
+VER_NUM		EQU	'0.8b7'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'07/27/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'08/20/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
@@ -3423,7 +3423,7 @@ POWER_ON	PROC	FAR
 POWER_ON	ENDP
 
 		ORG	0FFF5H
-REL_DATE 	DB	VER_DATE		; Release date
+REL_DATE 	DB	VER_DATE, 0		; Release date
 
 		ORG	0FFFEH
 ISA_TYPE	DB	ARCH_ID		; Architecture model
@@ -3924,8 +3924,11 @@ DMA_PASS:
 ;----------------------------------------------------------------------------;
 	MOV	AL, DMA_CR <>		; Set Controller Enable bit
 	OUT	DMA_CMD, AL 		; write to DMA Command Register
+			IF POST_TEST_DMA EQ 1
 	MOV	CL, 3				; Set mode on Channels 1-3 for [13D]
-						;  (and I/O delay between OUTs)
+			ELSE
+	MOV	CX, 3				; Set mode on Channels 1-3 for [13D]
+			ENDIF			;  (and I/O delay between OUTs)
 	OUT	DMA_MASK, AL		; clear mask (enable) on all channels
 
 ;----------------------------------------------------------------------------;
@@ -4039,10 +4042,8 @@ BASE_RAM_ZERO:
 			IF RAM_PARITY EQ 1
 	IN	AL, PPI_C				; read PPI channel C
 	AND	AL, MASK PCPE			; check MB RAM parity flag
-	JZ	BASE_RAM_TEST_DONE		; either set?
 	MOV	BL, BEEP_SL <1,4>			; Halt with 1 short beep, 4 long beeps
-	JMP	SHORT HALT_BEEP_1
-BASE_RAM_TEST_DONE:
+	JNZ	HALT_BEEP_1				; parity error?
 	IN	AL, PPI_B
 	OR	AL, MASK PBIO OR MASK PBPC	; disable RAM parity and I/O ch. flags
 	OUT	PPI_B, AL
@@ -4107,7 +4108,7 @@ PIC_REG_TEST PROC
 	DEC	DX				; DX = IMR Port 1 (0021h)
 PIC_REG_TEST ENDP
 			ELSE
-	NOP					; short I/O delay
+	MOV	BL, BEEP_SL <5,2>		; set up beep for PIC_INT_TEST, I/O delay
 			ENDIF			; /POST_TEST_PIC_REG EQ 1
 
 	MOV	AL, OCW1 <1,1,1,1,1,1,1,1> ; OCW1 - mask all interrupts (for now)
@@ -4732,6 +4733,8 @@ MED_TO_LO:
 ;
 	XOR	AL, FSPD_HI				; flip HI speed bit(s)
 	TEST	AL, MASK PBTB			; standard turbo bit set?
+	;TEST	AL, MASK FSPD			; TODO: or should test this?
+
 	;CALL	FE2010_SETUP_SAVE			; write to memory and register
 	;XCHG	AX, DX				; restore AX
 					ENDIF		; /IF FE_3_SPD EQ 1
@@ -5008,6 +5011,7 @@ COLD_INIT PROC
 ; Contributed by @Hak Foo
 ;----------------------------------------------------------------------------;
 SETUP_V40 PROC
+	CLD					; direction forward
 	MOV	CX, (SIZE V40_REG) / 2	; counter = size of V40_REG (in WORDs)
 	MOV	SI, OFFSET V40_REG	; register data
 V40_REG_LOOP:
@@ -5026,9 +5030,8 @@ SETUP_V40 ENDP
 SETUP_AT_KBC PROC
 	MOV	AL, 0AAH			; Test Controller
 	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
-	IO_DELAY
+	IO_DELAY_LONG
 	IN	AL, ATKB_IO			; Read Data Port and discard (60h)
-
 	MOV	AL, 01100000B		; Write Command Byte to Keyboard Controller
 	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
 	INC	AX				; PC Mode, Enable Interrupt (01100001b)
@@ -5319,6 +5322,7 @@ POST_KB_RESET PROC
 ;
 			IF POST_TEST_KB NE 0
 	;STI 						; enable interrupts
+							; TODO: CX = 0
 KB_RESET_TEST:
 	;IO_DELAY_SHORT				; give a little more time
 	POST_FLAG_TEST  PKI			; KB test flag yet?
@@ -5663,7 +5667,7 @@ CLEAR_POST_SCREEN:
 	MOV	BH, 7					; attribute fill for on blank line
 			IF POST_CLS EQ 1		; clear the whole screen
 	MOV	AX, DBW <7, 25>			; AH = 7, scroll down 25 lines
-	MOV	CX, DBW <0, 0>			; upper left row 0, column 0
+	XOR	CX, CX				; upper left row 0, column 0
 			ELSE				; clear only the lower two rows
 	MOV	AX, DBW <7, 2>			; AH = 7, scroll down 2 lines
 	MOV	CX, DBW <23, 0>			; upper left row 23, column 0
@@ -9891,10 +9895,8 @@ INT_10_IS_CGA80 PROC
 	MOV	AX, SEG _BDA
 	MOV	DS, AX
 	MOV	AL, VID_MODE
-	CMP	AL, 2				; is mode 2?
-	JZ	INT_10_IS_CGA80_DONE
-	CMP	AL, 3				; is mode 3?
-INT_10_IS_CGA80_DONE:
+	AND	AL, NOT 3 XOR 2		; transform 3 to 2
+	CMP	AL, 2				; is mode 2 or 3?
 	POP	DS
 	POP	AX
 	RET
@@ -10072,7 +10074,7 @@ INT_10_0_DETECT_DONE:
 ;
 	PUSH	DS					; save DS = BDA
 	MOV	AX, CX				; AX = 0
-	MOV	VID_PAGE, AL			; video page 1 = 0
+	;MOV	VID_PAGE, AL			; video page 1 = 0 (necessary?)
 	MOV	DS, AX				; DS = IVT
 			ASSUME DS:_IVT
 	LDS	BX, IVT_1D				; DS:BX = BIOS:INT_1D
@@ -12088,7 +12090,7 @@ KB_WAIT_READ_LOOP:
 		ENDIF
 KB_WAIT_READ_KEY PROC
 	CALL	KB_KEY_STATUS		; check buffer for new keystroke
-	JE	KB_WAIT_READ_KEY		; loop until keystroke
+	JE	KB_WAIT_READ_LOOP		; loop until keystroke
 						; fall through to KB_BUF_NEXT
 
 ;----------------------------------------------------------------------------;
@@ -13433,7 +13435,6 @@ EXT_INT_KEY_STAR:
 ;
 	TEST	DL, MASK K1CT			; is Ctrl?
 	JNZ	EKB_INT_PASS			; pass to standard ISR
-	AND	_EKB_FLAGS1, NOT (MASK KEE0 OR MASK KEE1)	; clear E0 and E1 flag
 	POP	CX					; discard RET
 	JMP	KB_INT_PRTSC			; print the screen
 
@@ -13748,10 +13749,11 @@ EKB_INT_15_4F ENDP
 			IF EKB_INT_SR EQ 1 AND (ARCH_TYPE EQ ARCH_TD3300 OR KB_EXT_RELOCATE NE 0)
 ;----------------------------------------------------------------------------;
 ; Handle SysRq key [2/2] (here if ARCH_TD3300 or KB_EXT_RELOCATE)
+; Input: [SI] = KB_FLAGS2
 ;----------------------------------------------------------------------------;
 EKB_INT_SYSRQ_2 PROC
 			ASSUME DS:_BDA
-	MOV	KB_FLAGS2, AL			; save KB flag
+	MOV	[SI], AL				; save KB flag
 	MOV	AL, EOI 				; End of Interrupt OCW
 	OUT	INT_P0, AL				; write EOI to port 0
 	MOV	AH, 85H				; System Request Key Pressed fn
