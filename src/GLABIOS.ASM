@@ -432,6 +432,7 @@ RAM_DIGITS		=	4			; display RAM as four digits
 							;  if using GLaDISK for floppy
 DETECT_GAM		=	0			; disable if extended ROM size
 POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
+EKB_INT_16_CHK_AH	=	0			; TODO: fix need 4 bytes
 		ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_NEST
@@ -3292,21 +3293,24 @@ FD_LR			DB	?			; 8BH  Last diskette data rate selected
 		ORG	08FH
 FD_MODE		FDC_MODE <>			; 8FH  FDC Drive Mode (see FDC_MODE)
 FD_MEDIA_ST		FDC_STATE 4 DUP(<>)	; 90H-93H  Drive 0-3 media state
+				IF KB_EXT EQ 0
 FD_TRACK		DB	2 DUP(?)		; 94H-95H  Drive 0-1 current track
+				ENDIF
+		ORG	096H
 EKB_FLAGS1		KBFLAGS3 <>			; 96H  Keyboard mode/type (Extended)
 EKB_FLAGS2		KBFLAGS4 <>			; 97H  Keyboard LED flags (Extended)
 		ORG	0A0H
 RTC_WAIT		DB	?			; A0H  RTC wait function flag
 		ORG	0ACH				; ACH-B3H "Reserved" (can be used?)
-		;ORG	0B0H				; B0H-B1H (used by Tandy for keyboard)
-		;ORG	0B4H				; B0H-B1H (used by Tandy for keyboard)
-		;ORG	0E8H				; E8H-EFH "Reserved" (can be used?)
-CURSOR_DEFAULT	DW	?			; E8H  Power on cursor bottom:top scan line (for Turbo)
-VID_MEM_SEG		DW	?			; EAH	 Video mem segment (MDA = B000, CGA = B800)
+CURSOR_DEFAULT	DW	?			; ACH  Power on cursor bottom:top scan line (for Turbo)
+VID_MEM_SEG		DW	?			; AEH	 Video mem segment (MDA = B000, CGA = B800)
+							; B0H-B1H (used by Tandy for keyboard)
+		ORG	0B4H				; B4H-? "Reserved" (can be used?)
+				IF KB_EXT EQ 1	; relocate to 4 contiguous bytes
+FD_TRACK		DB	4 DUP(?)		; B4H-B7H  Drive 0-3 current track
+				ENDIF
 		ORG	0E8H				; E8H-EFH "Reserved" (can be used?)
-FE2010_CONF_REG	DB	?			; ECH  FE2010A Config Reg (63H) (alternate)
-			DB	?			; EDH
-RTC_DATA		DW	?			; EEH  GLaTICK address and RTC type
+FE2010_CONF_REG	DB	?			; E8H  FE2010A Config Reg (63H) (alternate)
 _BDA		ENDS
 
 ;----------------------------------------------------------------------------;
