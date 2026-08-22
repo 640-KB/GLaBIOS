@@ -283,7 +283,7 @@ MDA_ATTR		=	1		; Display MDA character attributes
 LIGHT_PEN		=	1		; INT 10h,4 light pen support
 DETECT_EXP		=	0		; detect and init 5161 I/O Expansion Unit
 DETECT_GAM		=	1		; detect joystick port on POST
-KB_FILTER_SC	=	0		; Filter KB make/break code >= 70h
+KB_FILTER_SC	=	0		; Filter invalid scancodes on standard KB
 INIT_AT_KBC		=	0		; Init AT type KB controller
 INIT_V40		=	0		; Init V40 config registers
 OEM_FONT		=	0		; 1=use OEM style font, 0=clone style
@@ -299,7 +299,9 @@ EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
-EKB_INT_16_CHK_AH	=	0		; check for function AH < 10h (+5 bytes)
+EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
+EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
+KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -6549,7 +6551,7 @@ EKB_INT_16_2 PROC
 ; Output:
 ;	ZF = buffer is full, NZ = success
 ;
-; Clobbers: DI, SI
+; Clobbers: DI
 ; 32 bytes
 ;----------------------------------------------------------------------------;
 KB_PUT_BUFFER PROC
@@ -7625,6 +7627,7 @@ _KB_FLAGS1	EQU	_KB_FLAGS2[KB_FLAGS1-KB_FLAGS2]
 _EKB_FLAGS1	EQU	_KB_FLAGS2[EKB_FLAGS1-KB_FLAGS2]
 _EKB_FLAGS2	EQU	_KB_FLAGS2[EKB_FLAGS2-KB_FLAGS2]
 _KB_BIOS_BK	EQU	_KB_FLAGS2[BIOS_BREAK-KB_FLAGS2]
+_KB_ALT	EQU	_KB_FLAGS2[KB_ALT-KB_FLAGS2]
 _KB_FLAGS	EQU	WORD PTR [SI][KB_FLAGS1-KB_FLAGS2]
 _EKB_FLAGS	EQU	WORD PTR [SI][EKB_FLAGS1-KB_FLAGS2]
 
@@ -7704,7 +7707,7 @@ KB_INT_CHECK_FN_KEY:
 	JNZ	KB_INT_PUT_BUFFER_2			; if so, put in buffer
 	SUB	AH, 23H-19H					; adjust to shift
 KB_INT_PUT_BUFFER_2:					; fit short jumps above
-	JMP	KB_INT_PUT_BUFFER
+	JMP	KB_INT_IS_PAUSE				; Check for pause, put buffer
 
 KB_INT_CHECK_FN_KEY_DONE:				; not a function key
 
@@ -7801,10 +7804,15 @@ INT_KB_PAUSE_LOOP:
 ;----------------------------------------------------------------------------;
 ; Emit a feeble meep and exit without EOI or clearing E0 flag.
 ;
+;KB_MEEP_THEN_EOI	= NOT ( IS_TURBO OR ARCH_TYPE EQ ARCH_BOOK88 )
+KB_MEEP_THEN_EOI	= 1					; use shorter vesion
+								; TODO: test on non-turbo
+
 INT_KB_MEEP_DONE:
-		IF IS_TURBO OR ARCH_TYPE EQ ARCH_BOOK88
+		IF KB_MEEP_THEN_EOI EQ 1
 	CALL	MEEP						; shorter way to do this
-	JMP	SHORT INT_KB_DONE_EOI			; exit INT with EOI and E0/E1 clear
+	JMP	SHORT INT_KB_DONE_EOI			; exit INT with EOI and don't clear E0/E1
+	;JMP	SHORT INT_KB_DONE				; exit INT with EOI and clear E0/E1 
 		ELSE
 	CLI							; better way to do this?
 	MOV	AL, EOI					; Send End of Interrupt
@@ -7817,10 +7825,10 @@ INT_KB_MEEP_DONE:
 ; Handle Shift-PrtSc, clear E0/E1 and exit without EOI.
 ;
 KB_INT_PRTSC:
+	AND	_EKB_FLAGS1, NOT (MASK KEE0 OR MASK KEE1)	; clear E0 and E1
 	MOV	AL, EOI 					; Send End of Interrupt
 	OUT	INT_P0, AL
 	INT	5H						; call print screen handler
-	AND	_EKB_FLAGS1, NOT (MASK KEE0 OR MASK KEE1)	; clear E0 and E1
 	JMP	SHORT INT_KB_DONE_NO_EOI		; exit INT without EOI
 
 ;----------------------------------------------------------------------------;
@@ -7828,8 +7836,8 @@ KB_INT_PRTSC:
 ;----------------------------------------------------------------------------;
 KB_INT_CHAR:						; is a regular key ?
 	SHL	AL, 1						; align index for table
-			IF KB_FILTER_SC
-	CMP	AL, 70H * 2					; is make/break code valid?
+			IF KB_FILTER_SC EQ 1
+	CMP	AL, L_KEY_SCAN_TBL			; is make/break code valid?
 	JAE	INT_KB_DONE					; if so, discard key and exit
 			ENDIF
 	TEST	DL, MASK K1LS OR MASK K1RS OR MASK K1AL	; is either shift key or ALT already pressed?
@@ -7968,6 +7976,7 @@ KB_INT_IS_CTRL_DONE:
 ;----------------------------------------------------------------------------;
 ; Test if in Ctrl-NumLock PAUSE
 ; If in Pause, any remaining key will exit and be discarded
+; Otherwise put in buffer
 ;
 KB_INT_IS_PAUSE:
 	TEST	DH, MASK K2PA				; is in pause?
@@ -8027,8 +8036,7 @@ CHECK_TOP_ROW_NUM:
 	CMP	AH, 02H
 	JB	CHECK_ALT_ON_F0				; jump if Esc
 	ADD	AH, 76H
-KB_INT_PUT_BUFFER_4:
-	JMP	SHORT KB_INT_PUT_BUFFER
+	JMP	SHORT KB_INT_IS_PAUSE			; check for pause, put buffer
 
 ;----------------------------------------------------------------------------;
 ; 8. Check for ALT modified chars that are skipped
@@ -8049,7 +8057,7 @@ INT_KB_NOT_ALT_000:
 ;
 CHECK_ALT_ON_F0:
 	MOV	AL, 0F0H					; if found, mark as alt-skip
-	JMP	SHORT KB_INT_PUT_BUFFER			; and put in buffer
+	JMP	SHORT KB_INT_IS_PAUSE			; check for pause, put buffer
 			ELSE
 	JMP	SHORT INT_KB_DONE				; if found, skip
 CHECK_ALT_ON_F0:
@@ -8067,7 +8075,7 @@ CHECK_ALT_ON:
 	CMP	AL, 9
 	JA	INT_KB_NOT_ALT_000			; jump if above 9
 INT_KB_IS_ALT_000:
-	MOV	AH, KB_ALT					; AH = partial working byte
+	MOV	AH, _KB_ALT					; AH = partial working byte
 	AAD							; AL = AL + ( AH * 10 )
 	MOV	KB_ALT, AL					; save new working byte to BDA
 	XCHG	AX, BX					; restore AH, AL = 0
@@ -8228,9 +8236,9 @@ INT_KB_ICNS_BREAK:
 	AND	_KB_FLAGS2, AL
 	JMP	SHORT	INT_KB_DONE_3
 INT_KB_ICNS_MAKE:
-			IF ARCH_TYPE EQ ARCH_5160 OR ARCH_TYPE EQ ARCH_5150
+			IF KB_ICNS_REP_CHK EQ 1
 	TEST	DH, AL					; key already held?
-	JNZ	INT_KB_DONE_3				; do not repeat set (OEM behavior)
+	JNZ	INT_KB_DONE_3				; if so, do not repeat set
 			ENDIF
 	OR	_KB_FLAGS2, AL				; set flag in KB_FLAGS2
 
@@ -8282,11 +8290,10 @@ INT_KB_IS_FLAG ENDP
 ; Check if there a partial value of ALT+000 (ALT-GR) numpad entry work byte?
 ;
 INT_KB_ALT_BREAK:
-	MOV	AL, KB_ALT
+	XOR	AX, AX					; AH = scan code 0
+	XCHG	AL, _KB_ALT					; AL = sum, clear BDA byte
 	TEST	AL, AL					; is ALT working sum 0?
 	JZ	INT_KB_DONE_3				; if so, end
-	MOV	AH, 0						; Scan code is 0
-	MOV	KB_ALT, AH					; clear ALT byte working sum
 INT_KB_PUT_BUFFER_2:
 	JMP	KB_INT_PUT_BUFFER				; use value as output char
 
@@ -8347,7 +8354,6 @@ L_KEY_FLAG_ON_TBL	EQU $-KEY_FLAG_ON_TBL
 ; Length: 12 bytes
 ;
 INT_KB_ALT_SKIP	LABEL BYTE
-	DB	0FH					; Tab
 	DB	1CH					; Enter
 	DB	27H					; ;
 	DB	28H					; '
@@ -8356,9 +8362,20 @@ INT_KB_ALT_SKIP	LABEL BYTE
 	DB	33H					; ,
 	DB	34H					; .
 	DB	35H					; /
-	DB	37H					; * PrcSc
 	DB	4AH					; Keypad -
 	DB	4EH					; Keypad +
+
+;----------------------------------------------------------------------------;
+; Add Alt+[ and Alt+] to skip keys, since tab and keypad * are handled by EKB
+; and not necessary to handle on standard keyboard
+;
+			IF KB_EXT EQ 1
+	DB	1AH					; [
+	DB	1BH					; ]
+			ELSE
+	DB	0FH					; Tab
+	DB	37H					; * PrcSc
+			ENDIF
 L_INT_KB_ALT_SKIP	EQU $-INT_KB_ALT_SKIP
 
 ;----------------------------------------------------------------------------;
@@ -8382,6 +8399,10 @@ KEY_SCAN_TBL_HIGH	LABEL BYTE
 	DB	'0', 52H OR 80H			; 52H		*Ins/0
 	DB	'.', 0				; 53H		Del
 	DB	2 DUP(0)				; 54H		SysReq
+			IF EKB_XTRA_KEY EQ 1
+	DB	2 DUP(0)				; 55H		NoKey
+	DB	'|', '\'				; 56H		ISO Extra Key
+			ENDIF
 L_KEY_SCAN_TBL EQU $-KEY_SCAN_TBL
 				ASSUME DS:NOTHING, ES:NOTHING
 INT_09 ENDP
@@ -13271,6 +13292,7 @@ EKB_INT PROC
 ;	- Extended scan code is same output for AH=10h as standard AH=00h
 ;	- Alt+Del (including ctrl-alt-delete)
 ;	- Keypad * and extended keyboard not detected
+;	- Invalid scan codes out of range (>= 55h)
 ; 2. *EKB_INT_PASS: Modify scan code or flags, clear E0/E1 flags and pass back to standard INT 09h
 ;	- Right Alt/Ctrl flags (so standard flags can be applied)
 ; 3. EKB_INT_EXIT: Handle key, no buffer store, DO NOT clear E0/E1 flags and exit INT 09h
@@ -13591,6 +13613,8 @@ EKB_NOT_R_CTRL:
 ; Clear E0/E1 flags and return to standard ISR.
 ;----------------------------------------------------------------------------;
 EKB_INT_PASS:
+	CMP	AL, L_KEY_SCAN_TBL / 2		; is scan code valid?
+	JGE	EKB_INT_EXIT_CLR_E0		; if not, discard make code (55H-7FH)
 	MOV	_EKB_FLAGS, BX			; save BL=EKB_FLAGS1, BH=EKB_FLAGS2
 	;MOV	_KB_FLAGS, DX			; save standard flags (unnecessary)
 	RET
@@ -13626,7 +13650,8 @@ EKB_INT_PUT_BUFFER_AH_E0:
 EKB_INT_PUT_BUFFER:
 	MOV	_EKB_FLAGS, BX			; save EKB_FLAGS
 	POP	CX					; discard RET
-	JMP	KB_INT_PUT_BUFFER			; put in buffer, clear E0/E1, exit
+	JMP	KB_INT_IS_PAUSE			; Check for pause, put in buffer, 
+							;  clear E0/E1, exit
 
 ;----------------------------------------------------------------------------;
 ; Check for Edit keys - Insert, Delete, Arrows, etc (47H - 53H)
@@ -13889,7 +13914,7 @@ INT_16_11 ENDP
 ; Clobbers: SI, AL
 ;----------------------------------------------------------------------------;
 INT_16_5 PROC
-	PUSH	DI					; KB_PUT_BUFFER clobbers DI/SI
+	PUSH	DI					; KB_PUT_BUFFER clobbers DI
 	XCHG	AX, CX				; AX = char/code, CX = saved AH
 	XOR	CL, CL				; assume success status = 0
 	CALL	KB_PUT_BUFFER			; put AX into KB buffer
