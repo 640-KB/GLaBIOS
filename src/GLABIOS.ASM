@@ -291,7 +291,7 @@ POST_CARD		=	0		; enable POST codes on port 80H
 MUTE_TANDY		=	0		; mute buzzing on Tandy 3 Voice
 MUSHROOM_HACK	=	0		; workaround delay if PIT is stopped
 INT_10_SCR_REG	=	1		; Preserve CX and DX on INT 10h scroll
-INT_10_SCR_COLCHK	=	1		; check col bounds on INT 10h scroll
+INT_10_SCR_COLCHK	=	0		; check col bounds on INT 10h scroll
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
 FEATURE_BYTES	=	1		; include build options in build binary
@@ -4665,7 +4665,7 @@ TOGGLE_TURBO PROC
 	IN	AL, TD_TURBO			; read current state
 	CMP	AL, MASK TDSS			; is 1 or 0?
 	JA	TOGGLE_TURBO_DONE			; exit if register not valid
-	JZ	TOGGLE_TURBO_TD_1			; jump if 1 (currently Turbo)
+	JZ	TOGGLE_TURBO_TD_1			; jump if 1 (currently Normal)
 	OR	AL, MASK TDSH			; set software speed bit
 TOGGLE_TURBO_TD_1:
 	XOR	AL, MASK TDSS			; toggle turbo bit
@@ -6124,9 +6124,9 @@ DETECT_MEMORY ENDP
 ;	ES = segment to test
 ; Output:
 ;	ZF if okay, NZ if fail
-;	BX = offset of failed byte/line, DI
+;	DI = offset of failed byte/line
 ;
-; Clobbers AL, DI
+; Clobbers AL, BX
 ;
 ; Inspired by:
 ; http://www.ganssle.com/testingram.htm
@@ -7808,29 +7808,16 @@ INT_KB_PAUSE_LOOP:
 ;----------------------------------------------------------------------------;
 ; Emit a feeble meep and exit without EOI or clearing E0 flag.
 ;
-;KB_MEEP_THEN_EOI	= NOT ( IS_TURBO OR ARCH_TYPE EQ ARCH_BOOK88 )
-KB_MEEP_THEN_EOI	= 1					; use shorter vesion
-								; TODO: test on non-turbo
-
 INT_KB_MEEP_DONE:
-		IF KB_MEEP_THEN_EOI EQ 1
-	CALL	MEEP						; shorter way to do this
-	JMP	SHORT INT_KB_DONE_EOI			; exit INT with EOI and don't clear E0/E1
-	;JMP	SHORT INT_KB_DONE				; exit INT with EOI and clear E0/E1 
-		ELSE
-	CLI							; better way to do this?
-	MOV	AL, EOI					; Send End of Interrupt
-	OUT	INT_P0, AL
-	CALL	MEEP
-	JMP	SHORT INT_KB_DONE_NO_EOI		; exit INT without EOI or E0/E1 clear
-		ENDIF
+	CALL	MEEP						; meep, block lower IRQs
+	JMP	SHORT INT_KB_DONE_EOI			; exit INT w/EOI, don't clear E0/E1
 
 ;----------------------------------------------------------------------------;
 ; Handle Shift-PrtSc, clear E0/E1 and exit without EOI.
 ;
 KB_INT_PRTSC:
 	AND	_EKB_FLAGS1, NOT (MASK KEE0 OR MASK KEE1)	; clear E0 and E1
-	MOV	AL, EOI 					; Send End of Interrupt
+	MOV	AL, EOI 					; send End of Interrupt
 	OUT	INT_P0, AL
 	INT	5H						; call print screen handler
 	JMP	SHORT INT_KB_DONE_NO_EOI		; exit INT without EOI
@@ -8758,12 +8745,8 @@ FDC_INIT_DMA:
 	ROL4	DL					; DX = low three nibbles of ES (shifted left 1 nibble)
 	ROL4	DH					; AL = high nibble of ES
 			ELSE
-				IF CPU_TYPE EQ CPU_V20	; future 186/286+
-	ROL	DX, 4					; DX rotate high nibble (page) to low
-				ELSE
 	MOV	CL, 4					; DL = lowest and highest nibble of ES
 	ROL	DX, CL				; DH = middle nibbles
-				ENDIF
 	XCHG	AX, CX				; CX = bytes to transfer - 1
 	MOV	AL, DL				; AL = lowest and highest nibble of ES
 	AND	DL, 0F0H				; DX = low three nibbles of ES (shifted left 1 nibble)
@@ -10373,12 +10356,24 @@ INT_10_6 PROC
 			ENDIF
 	MOV	ES, VID_MEM_SEG		; ES = video/regen RAM segment (B800 or B000)
 
+			IF INT_10_SCR_COLCHK EQ 1
+;----------------------------------------------------------------------------;
+; Make sure lower right column does not exceed screen width
+;
+	MOV	BL, BYTE PTR VID_COLS	; AL = video mode columns
+	CMP	DL, BL			; is rect right column > screen columns?
+	JB	INT_10_BOUNDS_OK
+	MOV	DL, BL			; number of screen columns (80 or 40)
+	DEC	DX				; fixup for 0-based column index (0-79, etc)
+INT_10_BOUNDS_OK:
+			ENDIF
+
 ;----------------------------------------------------------------------------;
 ; Register Check:
 ;	AH = saved flags - ZF if scroll up
 ;	AL = number of rows to scroll
 ;	BH = attribute to be used on blank line
-;	BL = (scratch)
+;	BL = VID_COLS or (scratch)
 ;	CH = row of upper left corner of scroll window
 ;	CL = column of upper left corner of scroll window
 ;	DH = row of lower right corner of scroll window
@@ -10407,17 +10402,10 @@ INT_10_CALC_ROW:
 ;----------------------------------------------------------------------------;
 ; Calculate video memory offset for start of bottom row
 ;
-	MOV	AL, BYTE PTR VID_COLS	; AL = video mode columns
-
 			IF INT_10_SCR_COLCHK EQ 1
-;----------------------------------------------------------------------------;
-; Make sure lower right column does not exceed screen width
-;
-	CMP	DL, AL			; is rect right column > screen columns?
-	JB	INT_10_BOUNDS_OK
-	MOV	DL, AL			; number of screen columns (80 or 40)
-	DEC	DX				; fixup for 0-based column index (0-79, etc)
-INT_10_BOUNDS_OK:
+	MOV	AL, BL			; AL = video mode columns
+			ELSE
+	MOV	AL, BYTE PTR VID_COLS	; AL = video mode columns
 			ENDIF
 	MUL	DH				; AX = memory offset of col 0 of new bottom row
 	XCHG	AX, SI			; SI = memory offset
@@ -11373,15 +11361,15 @@ NOT_HI_RES:
 ;
 	SHR	DX, 1				; DX = DX / 2
 	XCHG	DL, DH			; DX = DX << 8
-	JNC	FIELD_EVEN			; is odd or even field?
+	JNC	FIELD_EVEN			; jump if even scan line
 	ADD	DI, CGA_MEM_FLD		; odd field address offset
 FIELD_EVEN:
 	SHR	DX, 1
+	SHR	DX, 1				; DX = row * 64
+	ADD	DI, DX			; DI += row * 64
 	SHR	DX, 1
-	ADD	DI, DX			; DI += (DX / 2) * 16
-	SHR	DX, 1
-	SHR	DX, 1
-	ADD	DI, DX			; DI += (DX / 2) * 64
+	SHR	DX, 1				; DX = row * 16
+	ADD	DI, DX			; DI = row * 16 + row * 64 (* 80 total)
 	POP	DX
 	POP	BX
 	RET
