@@ -3926,7 +3926,7 @@ DMA_PASS:
 			ENDIF
 
 ;----------------------------------------------------------------------------;
-; [13C] Enable DMA and clear mask register on Channels 0-3
+; [13C] Enable DMA and clear mask register
 ;----------------------------------------------------------------------------;
 	MOV	AL, DMA_CR <>		; Set Controller Enable bit
 	OUT	DMA_CMD, AL 		; write to DMA Command Register
@@ -3935,7 +3935,7 @@ DMA_PASS:
 			ELSE
 	MOV	CX, 3				; Set mode on Channels 1-3 for [13D]
 			ENDIF			;  (and I/O delay between OUTs)
-	OUT	DMA_MASK, AL		; clear mask (enable) on all channels
+	OUT	DMA_MASK, AL		; clear mask (enable) channel 0
 
 ;----------------------------------------------------------------------------;
 ; [13D] Set default Mode for DMA Channels 1-3
@@ -6475,7 +6475,6 @@ IO_DELAY_MS_FDC	EQU IO_DELAY_MS
 ; CAS_READ_WORD: read 16 bits, add to working CRC
 ;----------------------------------------------------------------------------;
 ; Output:
-;	AX = word read (little endian)
 ;	CF if error
 ;----------------------------------------------------------------------------;
 CAS_READ_WORD PROC
@@ -6841,17 +6840,28 @@ INT_14 PROC
 	PUSH	CX 				; call-preserve CX
 	MOV	CX, 3 			; will use this 3 in multiple places
 	CMP	DX, CX			; is port number valid?
+			IF ARCH_SUB_TYPE EQ ARCH_5160v2
+	PUSHX	DI, BX, DX, DS		; call-preserve registers
+	JA	INT_14_RW_ERR 		; exit if port is > 3, return w/AH=80h
+			ELSE
 	JA	INT_14_EXIT 		; exit if port is > 3
 	PUSHX	DI, BX, DX, DS		; call-preserve registers
+			ENDIF
 	MOV	DI, SEG _BDA 		; DS = BDA
 	MOV	DS, DI
 	MOV	DI, DX 			; DI = COM port index (0-3)
 	MOV	BX, DI			; convert to word index
 	CWD					; DX = 0
 	ADD	DX, [BX][DI]		; DX = 3F8/2F8 base port address
+			IF ARCH_SUB_TYPE EQ ARCH_5160v2
+	JZ	INT_14_RW_ERR 		; is port index valid (detected)?
+	CMP	AH, CL			; check function number (CL = 3)
+	JA	INT_14_RW_ERR		; > 3? Not valid, return with AH=80h
+			ELSE
 	JZ	INT_14_DONE 		; is port index valid (detected)?
 	CMP	AH, CL			; check function number (CL = 3)
 	JA	INT_14_DONE			; > 3? Not valid
+			ENDIF
 	JE 	INT_14_3	 		; = 3 then status
 	CMP	AH, 1				; check remaining functions
 	JA	INT_14_2 			; = 2 then read
@@ -6990,8 +7000,8 @@ INT_14_1 PROC
 	ADD	DX, COM1_MCR-COM1_DATA		; DX = 3FC/2FC - Modem Control Register
 	MOV	AL, MASK RTS OR MASK DTR	; activate DTR & RTS
 	OUT	DX, AL				; set DTR or RTS
-	MOV	BX, DBW <MASK THRE OR MASK LBI, MASK MDSR> ; BH = line (THRE)
-							;  BL = modem (DSR/CTS)
+	MOV	BX, DBW <MASK MDSR OR MASK MCTS, MASK THRE> ; BH = modem (DSR/CTS)
+							;  BL = line (THRE)
 	CALL	INT_14_POLL 			; poll both registers, AH = status
 	POP	DX					; restore output char
 	MOV	AL, DL 				; AL = output char, preserve AH
@@ -12984,7 +12994,7 @@ HELLO_RAND_TAGLINE ENDP
 ;	DL = ROM checksum value
 ;	DS = ROM segment
 ;
-; Clobbers: BX, DX, BP
+; Clobbers: DX, BP
 ;
 ; Size: 101 bytes
 ;----------------------------------------------------------------------------;
@@ -13197,8 +13207,9 @@ INT_10_4_DONE:
 ;----------------------------------------------------------------------------;
 ; Light pen strobe reset
 ;
-	ADD	DX, CGA_PEN_RST-CGA_DATA	; pen latch register
+	ADD	DX, CGA_PEN_RST-CGA_DATA-1	; pen status register (3xAh)
 INT_10_4_RESET:
+	INC	DX				; light pen strobe reset (3xBh)
 	OUT	DX, AL			; reset light pen latch (any value)
 
 INT_10_4_EXIT:
