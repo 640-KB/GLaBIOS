@@ -8983,15 +8983,15 @@ FDC_CHECK_SEEK:
 
 	MOV	AL, FDC_CMD_SEEK			; seek command (0FH)
 	CALL	FDC_SEND 				; send command, CF if error
-	JC	FDC_SEEK_ERR
+	JC	FDC_SEEK_DONE			; exit, error status already set
 	MOV	AL, DL 				; AL = drive number
 	CALL	FDC_SEND 				; send command, CF if error
-	JC	FDC_SEEK_ERR			; necessary?
+	JC	FDC_SEEK_DONE			; exit, error status already set
 	MOV	AL, CH 				; AL = track number
 	CALL	FDC_SEND 				; send command, CF if error
-	JC	FDC_SEEK_ERR
+	JC	FDC_SEEK_DONE			; exit, error status already set
 	CALL	FDC_WAIT_SENSE			; wait for WIF, sense and get status
-	JC	FDC_SEEK_ERR
+	JC	FDC_SEEK_DONE			; exit, error status already set
 	XOR	AL, FDC_ST0 <01B, 1>		; select abnormal term, seek complete
 	AND	AL, FDC_ST0 <01B, 1>		; ZF = abnormal term AND seek complete
 	JZ	FDC_SEEK_ERR
@@ -9015,6 +9015,8 @@ FDC_SEEK_DONE:
 	RET
 
 FDC_SEEK_RECAL_ERR:
+	JNZ	FDC_SEEK_DONE			; NZ = timeout/FDC error, status set
+							; ZF = recal failure, set seek error
 FDC_SEEK_ERR:
 	OR	_FD_LAST_OP, FDC_ST_ERR_SEEK
 	STC
@@ -9029,6 +9031,8 @@ FDC_SEEK ENDP
 ;	DI = OFFSET FD_LAST_OP
 ; Output:
 ;	CF if error
+;	ZF if ST0 indicates recal failed (no status set)
+;	NZ if timeout or FDC error (status already set in FD_LAST_OP)
 ;
 ; Clobbers: AX, BX (if ADV_SEEK)
 ;----------------------------------------------------------------------------;
@@ -9094,7 +9098,7 @@ FDC_DRIVE_STARTED:
 	JC	FDC_RECAL_ERR
 	MOV	AL, CL 				; AL = drive number
 	CALL	FDC_SEND 				; send command, CF if error
-	JC	FDC_RECAL_ERR			; (necessary?)
+	;JC	FDC_RECAL_ERR			; (necessary?)
 	CALL	FDC_WAIT_SENSE 			; wait for WIF, sense and get status in AL
 	JC	FDC_RECAL_ERR
 	XOR 	AL, FDC_ST0 <01B, 1>		; select abnormal term, seek complete
@@ -14798,10 +14802,10 @@ FPU_TEST_SW:
 	PUSH	AX 				; init temp word to non-zero
 	MOV	BX, SP	 		; use stack memory
 	FNSTSW WORD PTR SS:[BX]		; store status word
-	NOP					; delay to allow FPU to complete
-	POP	AX 				; AX = control word if FNSTCW executed
+	XLAT					; ~11 clk delay to allow FPU to complete
+	POP	AX 				; AX = status word if FNSTCW executed
 	TEST	AL, AL 			; check exception flags
-	JNZ	FPU_TEST_DONE		; if flags = 00, FPU is present
+	JNZ	FPU_TEST_DONE		; if flags != 00, FPU not present
 
 ;----------------------------------------------------------------------------;
 ; Test Control Word
@@ -14809,11 +14813,10 @@ FPU_TEST_SW:
 FPU_TEST_CW:
 	PUSH	AX
 	FNSTCW WORD PTR SS:[BX]		; store control word
-	NOP					; delay to allow FPU to complete
+	XLAT					; ~11 clk delay to allow FPU to complete
 	POP	AX 				; AX = control word
-	XOR	AX, 0103FH 			; isolate interesting status flags
-	AND	AX, 03FH 			; check for 8087 "signature"
-						; ZF = 0 if no FPU
+	AND	AX, 0103FH			; isolate 8087 "signature" flags
+	CMP	AX, 03FH			; ZF = 1 if 8087 present, ZF = 0 if not
 FPU_TEST_DONE:
 	XCHG	AX, DI			; restore AX
 	RET
