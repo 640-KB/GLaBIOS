@@ -50,7 +50,7 @@
 ;
 ; Short  Long
 ;	2	1	CPU register test failure
-;	3	1	CPU instruction test failed
+;	2	1	CPU instruction test failed
 ;	4	1	Build is V20 but not detected
 ;	2	2	System BIOS ROM checksum error
 ;	3	2	PIT counter 1 test failed
@@ -256,6 +256,8 @@ FDC_HLT_WAIT	=	1		; Halt CPU during FD access
 FDC_ADV_SEEK	=	1		; Advanced floppy seeking performance
 						;   Store current head position in BDA
 						;   to avoid unnecessary seek commands
+FD_TRACK_RELO	=	1		; Relocate FD_TRACK to non-standard offset
+						;   so 4 drives do not conflict with EKB_FLAGS
 FDC_ZERO_BDA	=	0		; clear FDC FIFO buffer between ops
 						;   Some HD ROMs appropriate this memory
 FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
@@ -720,6 +722,7 @@ DRAM_REFRESH	=	UNSAFE_DIV		; set DRAM refresh divisor
 ;
 EKB_EXT_RESET	=	1			; allow EAh reset byte on ext. keyboard
 EKB_EXT_CHK		=	1			; set BDA extended keyboard flags
+FD_TRACK_RELO	=	1			; always relocate FD_TRACK in BDA
 		IF ARCH_TYPE NE ARCH_5150
 ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 		ENDIF					;  and not 5150
@@ -3293,7 +3296,7 @@ FD_LR			DB	?			; 8BH  Last diskette data rate selected
 		ORG	08FH
 FD_MODE		FDC_MODE <>			; 8FH  FDC Drive Mode (see FDC_MODE)
 FD_MEDIA_ST		FDC_STATE 4 DUP(<>)	; 90H-93H  Drive 0-3 media state
-				IF KB_EXT EQ 0
+				IF FD_TRACK_RELO EQ 0
 FD_TRACK		DB	2 DUP(?)		; 94H-95H  Drive 0-1 current track
 				ENDIF
 		ORG	096H
@@ -3305,11 +3308,11 @@ RTC_WAIT		DB	?			; A0H  RTC wait function flag
 CURSOR_DEFAULT	DW	?			; ACH  Power on cursor bottom:top scan line (for Turbo)
 VID_MEM_SEG		DW	?			; AEH	 Video mem segment (MDA = B000, CGA = B800)
 							; B0H-B1H (used by Tandy for keyboard)
-		ORG	0B4H				; B4H-? "Reserved" (can be used?)
-				IF KB_EXT EQ 1	; relocate to 4 contiguous bytes
+		ORG	0B4H				; B4H-? "Reserved"
+				IF FD_TRACK_RELO EQ 1	; relocate to 4 contiguous bytes
 FD_TRACK		DB	4 DUP(?)		; B4H-B7H  Drive 0-3 current track
 				ENDIF
-		ORG	0E8H				; E8H-EFH "Reserved" (can be used?)
+		ORG	0E8H				; E8H-EDH "Reserved" (can be used?)
 FE2010_CONF_REG	DB	?			; E8H  FE2010A Config Reg (63H) (alternate)
 _BDA		ENDS
 
@@ -3580,17 +3583,16 @@ CPU_REG_PASS:
 ;----------------------------------------------------------------------------;
 ; [1B] A brief test of flags and CPU instructions
 ;----------------------------------------------------------------------------;
-; On Failure: 2 short and 1 long beep
+; On Failure: 2 short and 1 long beep (same as CPU_REG_TEST)
 ;----------------------------------------------------------------------------;
 			IF POST_TEST_INST EQ 1
 CPU_INST_TEST:
-	MOV	AL, 1				; start off with some complicated math
-	ADD	AL, AL			; can little Billy add 1 + 1?
+	ADD	AL, 2				; 0 + 2 = 2?
 	JS	HALT_ERROR			; ...better not be negative
 	JZ	HALT_ERROR			; ...better not be zero
 	JP	HALT_ERROR			; ...better have an odd number of 1 bits
 	JC	HALT_ERROR			; ...better not be a borrower
-	SUB	AL, 3				; 2 - 3 = ?
+	SUB	AL, 3				; 2 - 3 = -1?
 	JNS	HALT_ERROR			; ...better be negative
 	JNP	HALT_ERROR			; ...better have even bits
 	JNC	HALT_ERROR			; ...better have had to borrow
@@ -4738,8 +4740,9 @@ MED_TO_LO:
 ; FE2010 Toggle two speeds
 ;
 	XOR	AL, FSPD_HI				; flip HI speed bit(s)
-	TEST	AL, MASK PBTB			; standard turbo bit set?
-	;TEST	AL, MASK FSPD			; TODO: or should test this?
+	;TEST	AL, MASK PBTB			; standard turbo bit set?
+	TEST	AL, MASK FSPD			; high or med speed bits set?
+							; TODO: test this on hardware
 
 	;CALL	FE2010_SETUP_SAVE			; write to memory and register
 	;XCHG	AX, DX				; restore AX
@@ -5586,7 +5589,7 @@ HDD_POST_SHOW_LOOP:
 ;----------------------------------------------------------------------------;
 GET_DISK_PARAMS PROC
 	MOV	AH, 8 				; Get Drive in DL Parameters: 
-	INT	13H					;  CH = Last cyl, CL = # cylinders
+	INT	13H					;  CH = Last cyl, CL = sec + cyl hi
 							;  DH = heads, DL = # drives
 							;  ES:DI = drive table
 	JC	GET_DISK_PARAMS_ERR 		; if error, exit
@@ -6792,7 +6795,7 @@ INT_19 ENDP
 ;----------------------------------------------------------------------------;
 GET_DISK_PARAMS PROC
 	MOV	AH, 8 				; Get Drive in DL Parameters: 
-	INT	13H					;  CH = Last cyl, CL = # cylinders
+	INT	13H					;  CH = Last cyl, CL = sec + cyl hi
 							;  DH = heads, DL = # drives
 							;  ES:DI = drive table
 	JC	GET_DISK_PARAMS_ERR 		; if error, exit
@@ -9660,9 +9663,9 @@ INT_17 PROC
 	POP	DS 					; restore DS
 	TEST	DX, DX 				; is port index valid (detected)?
 	JZ	INT_17_DONE 			; if not, exit
-	DEC	AH
-	JZ	INT_17_1				; AH = 1 then init
-	JG	INT_17_2	 			; AH = 2 then status
+	SHR	AH, 1					; AH=0: ZF+NC, AH=1: ZF+CF, AH>=2: NZ
+	JNZ	INT_17_2	 			; AH >= 2 then status or bad function
+	JC	INT_17_1				; AH = 1 then init
 							; AH = 0 fall through to print
 
 ;----------------------------------------------------------------------------;
@@ -9671,7 +9674,7 @@ INT_17 PROC
 ; Write character and returns status
 ;
 ; Input:
-;	AH = -1 (not 0)
+;	AH = 0
 ;	AL = character to print
 ;	CX = timeout "value" (the number of 64k loops)
 ;	DX = LPT data port (278, 378, 3BC)
@@ -9700,7 +9703,8 @@ INT_17_0_BUSY_LOOP:
 	DEC	DI
 	JNZ	INT_17_0_BUSY_LOOP
 	LOOP	INT_17_0_TIMEOUT_LOOP 	; loop BDA/LPT timeout value
-	OR	AL, MASK LPTO		; printer timed out - set flag
+	AND	AL, NOT (MASK LPX OR MASK LPTO)	; clear unused bits
+	INC	AX				; printer timed out - set flag
 	JMP	SHORT INT_17_2_STATUS_2	; exit with status in AL
 INT_17_0_OK:
 	MOV	AL, MASK LCDR OR MASK LCINI OR MASK LCOUT ; /strobe pin HIGH
@@ -9708,7 +9712,7 @@ INT_17_0_OK:
 	PUSH	DX				; I/O delay
 	OUT	DX, AL
 	POP	DX				; I/O delay
-	MOV	AL, MASK LCDR OR MASK LCINI	; /strobe pin LOW
+	DEC	AX				; /strobe pin LOW (clear LCOUT)
 	OUT	DX, AL
 	DEC	DX 				; reset to data port
 	DEC	DX				; and fall through to status
@@ -9742,7 +9746,7 @@ INT_17_2_STATUS:
 	IN	AL, DX			; AL = status
 	AND	AL, NOT (MASK LPX OR MASK LPTO)	; mask time-out pins
 INT_17_2_STATUS_2:
-	XOR	AL, MASK LPACK OR MASK LPIO ; acknowledge and error are active low
+	XOR	AL, MASK LPACK OR MASK LPIO 	; ack and error are active low
 	MOV	CH, AL			; save status to CH so AL can be restored
 INT_17_DONE:
 	POP	AX				; restore AL
@@ -10374,7 +10378,7 @@ INT_10_6 PROC
 ;----------------------------------------------------------------------------;
 ; Make sure lower right column does not exceed screen width
 ;
-	MOV	BL, BYTE PTR VID_COLS	; AL = video mode columns
+	MOV	BL, BYTE PTR VID_COLS	; BL = video mode columns
 	CMP	DL, BL			; is rect right column > screen columns?
 	JB	INT_10_BOUNDS_OK
 	MOV	DL, BL			; number of screen columns (80 or 40)
@@ -11159,15 +11163,15 @@ INT_10_9A_GFX_HIGH_WORD:
 ;
 	TEST	BL, BL			; high bit set?
 	JNS	INT_10_9A_GFX_HIGH_WR	; jump if not
-	XOR	AL, ES:[DI]			; XOR byte on odd field
-	XOR	AH, ES:CGA_MEM_FLD[DI]	; and even field
+	XOR	AL, ES:[DI]			; XOR byte on even field
+	XOR	AH, ES:CGA_MEM_FLD[DI]	; and odd field
 
 ;----------------------------------------------------------------------------;
 ; Write next two bytes to each field
 ;
 INT_10_9A_GFX_HIGH_WR:
-	STOSB					; write odd field in AL
-	MOV	ES:CGA_MEM_FLD[DI][-1], AH	; write even field in AH
+	STOSB					; write even field in AL
+	MOV	ES:CGA_MEM_FLD[DI][-1], AH	; write odd field in AH
 	ADD	DI, 80-1			; move to next bitmap row
 	DEC	BH
 	JNZ	INT_10_9A_GFX_HIGH_WORD	; loop 4 words
@@ -14803,7 +14807,7 @@ FPU_TEST_SW:
 	MOV	BX, SP	 		; use stack memory
 	FNSTSW WORD PTR SS:[BX]		; store status word
 	XLAT					; ~11 clk delay to allow FPU to complete
-	POP	AX 				; AX = status word if FNSTCW executed
+	POP	AX 				; AX = status word if FNSTSW executed
 	TEST	AL, AL 			; check exception flags
 	JNZ	FPU_TEST_DONE		; if flags != 00, FPU not present
 
