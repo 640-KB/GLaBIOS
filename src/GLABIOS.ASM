@@ -6649,19 +6649,20 @@ INT_19 PROC
 	STOSW
 	MOV	AX, CS				; INT 1E DBT segment
 	STOSW
-			IF MBR_CHECK EQ 0		; INT 13h should return with IF=1
+			;IF MBR_CHECK EQ 0	; INT 13h should return with IF=1
 	STI						; enable interrupts
-			ENDIF
+			;ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Attempt boot drive number DL, try FD_BOOT_RETRY number of times
 ;
 BOOT_DEVICE:
-	MOV	CX, FD_BOOT_RETRY			; number of boot attempts
+	MOV	SI, FD_BOOT_RETRY			; number of boot attempts
 
 BOOT_RETRY:
-	PUSH	CX					; save retry counter
-	PUSH	DX					; save drive number
+			IF MBR_CHECK EQ 0 OR INT_19_BOOT_HD EQ 0
+	PUSH	DX					; save drive # (if code bytes avail)
+			ENDIF
 			IF MBR_CHECK EQ 1
 	CBW						; AH = 0 (reset), AL should be < 128
 			ELSE
@@ -6686,7 +6687,9 @@ BOOT_RETRY:
 	CMP	IPL_ID, MAGIC_WORD		; verify bootable MBR signature
 	JNE	INT_19_IPL_FAIL			; jump if MBR not bootable
 			ENDIF
-	JMP 	IPL_TOP 				; jump to IPL segment and boot!
+	PUSH	ES					; IPL_SEG = 0000
+	PUSH	BX					; IPL_TOP = 7C00H
+	RETF						; jump to IPL segment and boot!
 
 ;----------------------------------------------------------------------------;
 ; Boot sector read failure
@@ -6696,9 +6699,11 @@ INT_19_RESET_FAIL:
 	XCHG	AX, CX				; longer delay for higher error codes
 	IO_DELAY					; delay between attempts
 			ENDIF
-	POP	DX					; restore drive number
-	POP	CX					; restore retry counter
-	LOOP	BOOT_RETRY				; retry current drive
+			IF MBR_CHECK EQ 0 OR INT_19_BOOT_HD EQ 0
+	POP	DX					; restore drive # (if code bytes avail)
+			ENDIF
+	DEC	SI
+	JNZ	BOOT_RETRY				; retry current drive
 
 			IF INT_19_BOOT_HD EQ 1
 ;----------------------------------------------------------------------------;
