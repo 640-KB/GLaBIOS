@@ -306,6 +306,7 @@ EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	CPU_TYPE EQ CPU_V20 ; Intl1/OEM key fits on V20 only
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
 KB_CTLALT_CS	=	0		; clear/set key Ctrl/Alt flags (not toggle)
+KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -395,6 +396,7 @@ POST_TEST_DMA_TC0	=	0			; OEM 5150 BIOS does not do this test
 KB_EXT		=	0			; disable Extended Keyboard by default
 INT_10_SCR_COLCHK	=	0			; consistent with 5150 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
+KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -408,6 +410,7 @@ OEM_FONT		=	1			; use OEM style font
 KB_BUF_BDA		=	1			; use BDA KB start/end pointers
 INT_10_SCR_COLCHK	=	0			; consistent with 5160 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
+KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -7281,19 +7284,19 @@ INT_16_1_EXIT:
 ; STANDARD: AH = 1 - Get keystroke status
 ;----------------------------------------------------------------------------;
 	MOV	SI, OFFSET KB_BUF_HD 	; SI = head ptr
-	CLI 					; disable interrupts (already off)
+	CLI 					; disable interrupts
 	LODSW 				; AX = head, SI = tail ptr
 	CMP	AX, [SI]	 		; head == tail?
-	JNE	KB_BUF_HAS_KEY 		; if not, buffer has a key
+		IF KB_KEY_BUF_EMPTY EQ 0
+	JE	KB_KEY_STATUS_DONE	; if so, buffer is empty
+		ENDIF
+	XCHG	AX, SI 			; SI = head
+	LODSW 				; AX = buffer[head], SI = next
 KB_KEY_STATUS_DONE:
 	STI					; re-enable interrupts
 	POP	SI
 	POP	DS
 	IRET_F				; IRET with current flags
-KB_BUF_HAS_KEY:
-	XCHG	AX, SI 			; SI = head
-	LODSW 				; AX = buffer[head], SI = next
-	JMP	KB_KEY_STATUS_DONE
 			ENDIF
 
 INT_16_1 ENDP
@@ -12114,14 +12117,14 @@ KB_KEY_STATUS PROC
 	CLI 					; disable interrupts
 	LODSW 				; AX = head, SI = tail ptr
 	CMP	AX, [SI]	 		; head == tail?
-	JNE	KB_BUF_HAS_KEY 		; if not, buffer has a key
+		IF KB_KEY_BUF_EMPTY EQ 0
+	JE	KB_KEY_STATUS_DONE	; if so, buffer is empty
+		ENDIF
+	XCHG	AX, SI 			; SI = head
+	LODSW 				; AX = buffer[head], SI = next
 KB_KEY_STATUS_DONE:
 	STI					; re-enable interrupts
 	RET
-KB_BUF_HAS_KEY:
-	XCHG	AX, SI 			; SI = head
-	LODSW 				; AX = buffer[head], SI = next
-	JMP	KB_KEY_STATUS_DONE
 KB_KEY_STATUS ENDP
 
 ;----------------------------------------------------------------------------;
