@@ -302,8 +302,10 @@ EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
-EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
+;EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
+EKB_XTRA_KEY	=	CPU_TYPE EQ CPU_V20 ; Intl1/OEM key fits on V20 only
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
+KB_CTLALT_CS	=	0		; clear/set key Ctrl/Alt flags (not toggle)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -392,6 +394,7 @@ OEM_FONT		=	1			; use OEM style font
 POST_TEST_DMA_TC0	=	0			; OEM 5150 BIOS does not do this test
 KB_EXT		=	0			; disable Extended Keyboard by default
 INT_10_SCR_COLCHK	=	0			; consistent with 5150 behavior
+KB_CTLALT_CS	=	1			; OEM behavior
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -404,6 +407,7 @@ DETECT_EXP		=	1			; enable Expansion Unit
 OEM_FONT		=	1			; use OEM style font
 KB_BUF_BDA		=	1			; use BDA KB start/end pointers
 INT_10_SCR_COLCHK	=	0			; consistent with 5160 behavior
+KB_CTLALT_CS	=	1			; OEM behavior
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -5331,7 +5335,7 @@ POST_KB_RESET PROC
 ;
 			IF POST_TEST_KB NE 0
 	;STI 						; enable interrupts
-							; TODO: CX = 0
+	XOR	CX, CX				; restart reset counter
 KB_RESET_TEST:
 	;IO_DELAY_SHORT				; give a little more time
 	POST_FLAG_TEST  PKI			; KB test flag yet?
@@ -7749,13 +7753,8 @@ INT_KB_CTRL_BREAK:
 	CALL	KB_BUF_CLEAR				; clear keyboard buffer
 	MOV	_KB_BIOS_BK, KBBRK <1>			; BIOS break flag
 	INT	1BH						; call BIOS Break handler
-			IF KB_EXT EQ 1
-	XOR	AX, AX
+	XOR	AX, AX					; Break key scan/ascii = 0000
 	JMP	SHORT KB_INT_PUT_BUFFER_2
-			ELSE
-INT_KB_DONE_2:
-	JMP	INT_KB_DONE					; previous behavior
-			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Is Ctrl-NumLock (Pause)?
@@ -7834,11 +7833,21 @@ INT_KB_MEEP_DONE:
 ; Handle Shift-PrtSc, clear E0/E1 and exit without EOI.
 ;
 KB_INT_PRTSC:
+			IF KB_EXT EQ 1
 	AND	_EKB_FLAGS1, NOT (MASK KEE0 OR MASK KEE1)	; clear E0 and E1
+			ENDIF
 	MOV	AL, EOI 					; send End of Interrupt
 	OUT	INT_P0, AL
 	INT	5H						; call print screen handler
 	JMP	SHORT INT_KB_DONE_NO_EOI		; exit INT without EOI
+
+			IF KB_EXT EQ 0
+;----------------------------------------------------------------------------;
+; Short jump hack to INT_KB_DONE only used by standard keyboard build
+;
+INT_KB_DONE_2:
+	JMP	SHORT INT_KB_DONE
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; 4. Do scan code to ASCII translation
@@ -8276,7 +8285,13 @@ INT_KB_NOT_ICNS:
 	JZ	INT_KB_NOT_ICNS_1				; jump if not
 	SHR	AL, 1						; adjust for KB_FLAGS2
 	SHR	AL, 1
-	XOR	_KB_FLAGS2, AL				; toggle flag
+			IF KB_CTLALT_CS EQ 1
+	OR	_KB_FLAGS2, AL				; set flag bit
+	TEST	AH, AH					; is a break code?
+	JNS	INT_KB_NOT_ICNS_0				; if not, done
+			ENDIF
+	XOR	_KB_FLAGS2, AL				; clear or toggle flag
+INT_KB_NOT_ICNS_0:
 	MOV	AL, CL					; restore AL
 
 INT_KB_NOT_ICNS_1:
