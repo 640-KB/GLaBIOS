@@ -114,7 +114,7 @@ VER_NAME		EQU	'GLaBIOS'
 VER_NUM		EQU	'0.8b7'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'08/20/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'09/28/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
@@ -302,8 +302,7 @@ EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
-;EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
-EKB_XTRA_KEY	=	CPU_TYPE EQ CPU_V20 ; Intl1/OEM key fits on V20 only
+EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
 KB_CTLALT_CS	=	0		; clear/set key Ctrl/Alt flags (not toggle)
 KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
@@ -313,11 +312,16 @@ IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
 IPL_SW_WARM		=	0		; 1=when IPL DIP SW1-1 is OFF always WARM boot
 FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
 
+				IF CPU_TYPE EQ CPU_V20
+EKB_XTRA_KEY	=	1 		; Intl1/OEM key fits on V20 only
+				ENDIF
+
 ;----------------------------------------------------------------------------;
 ; New, experimental/testing versions of core features in 0.8b.
 ;
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
+INT_10_EXP_CRTC	EQU	1		; experimental INT 10h CRTC writing
 
 ;----------------------------------------------------------------------------;
 ; Hardware hacks!
@@ -441,7 +445,9 @@ RAM_DIGITS		=	4			; display RAM as four digits
 							;  if using GLaDISK for floppy
 DETECT_GAM		=	0			; disable if extended ROM size
 POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
-EKB_INT_16_CHK_AH	=	0			; TODO: fix need 4 bytes
+		IF CPU_TYPE EQ CPU_8088
+POST_TEST_PIC_INT	=	1			; PIC interrupt test fits on 8088
+		ENDIF
 		ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_NEST
@@ -740,6 +746,8 @@ ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 ;
 ;FDC_ENABLE		=	0			; remove FDC to enable Ext. KB
 ;ROM_SIZE		EQU	10			; increase ROM size to 10 K
+	ELSE
+EKB_XTRA_KEY	=	0			; don't use extra key if not ext
 	ENDIF
 
 	IFDEF ROM_SIZE
@@ -3470,43 +3478,56 @@ COPYRIGHT	DB	CR, LF
 
 BIOS_TOP 	ENDP
 
-		IF FEATURE_BYTES EQ 1
+;----------------------------------------------------------------------------;
+; Pad remainder of BIOS_TOP with NOP so code variable lengths of code will
+; fall through to BOOT PROC.
+;
+BIOS_TOP_E	EQU	$
+		DB	24 DUP(90H)		; fill w/NOPs (a reasonable amount)
+		ORG	BIOS_TOP_E
+
+		IF FEATURE_BYTES EQ 1 AND EARLY_INIT EQ 0
+;		IF FEATURE_BYTES EQ 1
 ;----------------------------------------------------------------------------;
 ; GLaBIOS build feature bytes (4)
+; TODO: relocate this?
 ;----------------------------------------------------------------------------;
 	FEAT_BYTES <>			; encode build options
 		ENDIF
 
-BYTES_HERE	BOOT_WARM
-
 ;----------------------------------------------------------------------------;
-; Align BOOT_WARM to start of BOOT offset (0E05BH)
-;
-			IF EARLY_INIT NE 0
-		ORG	0E05BH - 7				; + space for JMP WARM_INIT
-			ELSE
-		ORG	0E05BH - 5
-			ENDIF
-
-;----------------------------------------------------------------------------;
-; Set WARM boot flag and boot
+; Handle Ctrl-Alt-Del from KB ISR
 ; Input:
 ;	DS = BDA
 ;	SI = KB_FLAGS2 (18H) from INT_09
 ;----------------------------------------------------------------------------;
-_KB_WARM_F	EQU	WORD PTR [SI][WARM_FLAG-KB_FLAGS2]
-BOOT_WARM	PROC NEAR
+__EKB_FLAGS1	EQU	BYTE PTR [SI][EKB_FLAGS1-KB_FLAGS2]
+__KB_WARM_FL	EQU	WORD PTR [SI][WARM_FLAG-KB_FLAGS2]
+
 			ASSUME DS:_BDA
-			IF BOOT_TEMP_WARM			; if not COLD boot only
-	MOV	_KB_WARM_F, WARM_BOOT			; set warm boot flag
+INT_KB_CTRL_ALT_DEL:
+;	CLI						; necessary?
+	MOV	AL, EOI 				; End of Interrupt OCW
+	OUT	INT_P0, AL				; write EOI to port 0
+			IF KB_EXT EQ 1
+	AND	__EKB_FLAGS1, MASK KEEN		; clear all except ext KB flag
+			ENDIF
+			IF REBOOT_BEEP EQ 1
+	CALL	BEEP					; BEEP on ctrl-alt-del
+			ENDIF
+
+;----------------------------------------------------------------------------;
+; Set WARM boot flag and boot
+;
+			IF BOOT_TEMP_WARM		; if not COLD boot only
+	MOV	__KB_WARM_FL, WARM_BOOT		; set warm boot flag
 			ELSE
-	MOV	_KB_WARM_F, COLD_BOOT			; clear warm boot flag
+	MOV	__KB_WARM_FL, COLD_BOOT		; clear warm boot flag
 			ENDIF
 			IF EARLY_INIT NE 0
-	JMP	SHORT WARM_INIT				; skip early cold init
+	JMP	SHORT WARM_INIT			; skip early cold init
 			ENDIF
 			ASSUME DS:NOTHING
-BOOT_WARM ENDP
 
 BYTES_HERE	BOOT
 
@@ -6608,9 +6629,9 @@ EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
 L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
 			ENDIF
 
-			IF EKB_INT_SR EQ 1 AND (ARCH_TYPE NE ARCH_TD3300 AND KB_EXT_RELOCATE EQ 0)
+			IF EKB_INT_SR EQ 1
 ;----------------------------------------------------------------------------;
-; Handle SysRq key [2/2] (here if not ARCH_TD3300 and not KB_EXT_RELOCATE)
+; Handle SysRq key [2/2]
 ; Input: [SI] = KB_FLAGS2
 ;----------------------------------------------------------------------------;
 EKB_INT_SYSRQ_2 PROC
@@ -7416,7 +7437,7 @@ POST_V20		DB	'V30'
 					ELSE
 POST_V20		DB	'V20'
 					ENDIF
-					IF INIT_V40 EQ 1
+					IF INIT_V40 EQ 1 AND KB_EXT EQ 0
 			DB	'/V40'			; could be a V40
 					ENDIF
 			DB	0
@@ -7433,11 +7454,8 @@ POST_LSEP		DB	POST_L, 0
 ; NOTE: some of these strings have to be shortened due to lack of space
 ;
 NMI_ERR_IO		DB	'IO'				; NMI I/O Error string
-		IF KB_EXT EQ 1
-NMI_ERR_PAR		DB	'PA'				; NMI Parity Error (abbrev.)
-			IF UNITS_IEC NE 1
-			DB	'R'
-			ENDIF
+		IF KB_EXT EQ 1 AND UNITS_IEC EQ 1
+NMI_ERR_PAR		DB	' PAR'			; NMI Parity Error (abbrev.)
 		ELSE
 NMI_ERR_PAR		DB	' PARITY'			; NMI Parity Error
 		ENDIF
@@ -7517,13 +7535,13 @@ POST_ERROR_MSG ENDP
 ; INT 9 - Test keyboard during POST
 ;----------------------------------------------------------------------------;
 INT_09_POST PROC
-			ASSUME DS:_BDA_ABS
 	PUSH	AX
-				IF EKB_EXT_CHK EQ 1
 	PUSH	DS
+			IF EKB_EXT_CHK EQ 1
+			ASSUME DS:_BDA_ABS
 	XOR	AX, AX
 	MOV	DS, AX
-				ENDIF
+			ENDIF
 	POST_FLAG_CLR PKI				; clear POST test int flag
 	IN	AL, PPI_A				; read keyboard scan from PPI
 			IF EKB_EXT_RESET EQ 1
@@ -7548,13 +7566,7 @@ INT_09_POST_DONE:
 	IN	AL, PPI_B				; read keyboard status
 	OR	AL, MASK PBKB OR MASK PBKC	; set clear keyboard and enable clock
 	OUT	PPI_B, AL				; write to PPI Control Port B
-	MOV	AL, EOI				; Send End of Interrupt
-	OUT	INT_P0, AL
-				IF EKB_EXT_CHK EQ 1
-	POP	DS
-				ENDIF
-	POP	AX
-	IRET
+	JMP	INT_09_POST_EXIT			; INT_0E uses same exit, saves bytes
 INT_09_POST ENDP
 
 ;----------------------------------------------------------------------------;
@@ -8188,29 +8200,7 @@ INT_KB_CTRL_ALT:
 	CMP	AH, 53H					; is Ctrl-Alt-Del?
 	JNE	KB_INT_IS_CTRL_DONE_1			; if not, put in buffer as-is
 								;  and exit
-
-;----------------------------------------------------------------------------;
-; Handle Ctrl-Alt-Del (Warm reboot)
-;
-INT_KB_CTRL_ALT_DEL:
-;	CLI
-	MOV	AL, EOI 					; End of Interrupt OCW
-	OUT	INT_P0, AL					; write EOI to port 0
-			IF KB_EXT EQ 1
-	AND	_EKB_FLAGS1, MASK KEEN			; clear all except ext KB flag
-			ENDIF
-
-			IF REBOOT_BEEP EQ 1
-				IF CPU_TYPE	EQ CPU_V20
-	PUSH	OFFSET BOOT_WARM				; ret address is warm reboot
-	JMP	BEEP						; beep and return to reboot
-				ELSE
-	CALL	BEEP						; BEEP on ctrl-alt-del
-	JMP	BOOT_WARM					; warm reboot
-				ENDIF
-			ELSE
-	JMP	BOOT_WARM					; warm reboot (no beep)
-			ENDIF
+	JMP	INT_KB_CTRL_ALT_DEL			; do Ctrl-Alt-Del (Warm reboot)
 
 ;----------------------------------------------------------------------------;
 ; 5. Is a flag key?
@@ -9487,6 +9477,7 @@ INT_0E PROC
 	MOV	DS, AX
 			ASSUME DS:_BDA_ABS
 	OR	FD_CAL_ST_ABS, MASK FWIF	; turn on working interrupt flag
+INT_09_POST_EXIT:					; uses same exit
 	MOV	AL, EOI 				; End of Interrupt OCW
 	OUT	INT_P0, AL				; write EOI to port 0
 	POP	DS
@@ -10177,12 +10168,19 @@ INT_10_1 PROC
 	XCHG	AX, DI			; save AX
 	MOV	VID_CURS_TYPE, CX		; write new cursor to BDA
 	MOV	AL, CRTC.CSL		; AL = cursor start index (scan line)
+			IF INT_10_EXP_CRTC EQ 1
+	PUSH	BX				; save BX
+	MOV	BX, CX			; BH = cursor start (top), BL = end (bottom)
+	CALL	INT_10_CRTC_OUT		; 6845 write BX to index AL
+	POP	BX				; restore BX
+			ELSE
 	MOV	AH, CH			; CH = cursor starting scan line (top)
 	MOV	DX, VID_PORT		; DX = 6845 index register port
 	OUT	DX, AX			; write AH to 6845 reg index in AL
 	INC	AX				; AL = cursor end index (scan line)
 	MOV	AH, CL			; CL = cursor ending scan line (bottom)
 	OUT	DX, AX			; write AH to 6845 reg index in AL
+			ENDIF
 	XCHG	AX, DI			; restore AX
 	POP	DX
 	RET
@@ -10238,12 +10236,16 @@ INT_10_SET_CUR_OFFSET:
 	SHR	BX, 1				; byte align
 	ADD	BX, AX
 	MOV	AL, CRTC.CA_H		; 6845 Cursor address high reg (0EH)
+			IF INT_10_EXP_CRTC EQ 1
+	CALL	INT_10_CRTC_OUT		; 6845 write BX to index AL
+			ELSE
 	MOV	AH, BH			; Cursor address (MSB)
 	MOV	DX, VID_PORT
 	OUT	DX, AX			; write AH to index AL
 	INC	AX				; AL = CA_L (0FH)
 	MOV	AH, BL			; Cursor address (LSB)
 	OUT	DX, AX			; write AH to index AL
+			ENDIF
 	POP	DX
 	POP	BX
 INT_10_2_DONE:
@@ -10324,6 +10326,11 @@ INT_10_5 PROC
 	MUL	DI				; AX = offset of start of page regen buffer
 	MOV	VID_SEG, AX			; write to BDA
 	SHR	AX, 1				; video segment byte-indexed
+			IF INT_10_EXP_CRTC EQ 1
+	XCHG	AX, BX			; BX = video page memory offset
+	MOV	AL, CRTC.SA_H		; 6845 Start address register
+	CALL	INT_10_CRTC_OUT		; 6845 write BX to index AL
+			ELSE
 	MOV	BL, AL			; AH = Start address (MSB), BL = (LSB)
 	MOV	AL, CRTC.SA_H		; 6845 Start address register
 	MOV	DX, VID_PORT		; 6845 I/O port address
@@ -10331,7 +10338,7 @@ INT_10_5 PROC
 	INC	AX				; AL = 0DH
 	MOV	AH, BL			; AH = Start address (LSB)
 	OUT	DX, AX			; write AH (LSB) to index AL
-
+			ENDIF
 ;----------------------------------------------------------------------------;
 ; 3. Set cursor position in 6845 Cursor address register
 ;
@@ -11579,6 +11586,28 @@ INT_10_GET_CUR_ADDR PROC
 	POP	DX
 	RET
 INT_10_GET_CUR_ADDR ENDP
+
+			IF INT_10_EXP_CRTC EQ 1
+;----------------------------------------------------------------------------;
+; Write word data to two sequential 6845 CRTC registers
+;----------------------------------------------------------------------------
+; Input:
+;	AL = starting register index
+;	BX = word data to write
+; Output:
+;	DX = VID_PORT
+; Clobbers: AX, DX
+;----------------------------------------------------------------------------;
+INT_10_CRTC_OUT PROC
+	MOV	AH, BH			; AH = high byte
+	MOV	DX, VID_PORT		; DX = 6845 index register port
+	OUT	DX, AX			; write AH (MSB) to 6845 index AL
+	INC	AX				; AL = next register index
+	MOV	AH, BL			; AH = low byte
+	OUT	DX, AX			; write AH (LSB) to index AL
+	RET
+INT_10_CRTC_OUT ENDP
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; 6845 CRT mode control register values
@@ -13804,25 +13833,6 @@ EKB_INT_15_4F PROC
 	RET
 EKB_INT_15_4F ENDP
 			ENDIF
-
-			IF EKB_INT_SR EQ 1 AND (ARCH_TYPE EQ ARCH_TD3300 OR KB_EXT_RELOCATE NE 0)
-;----------------------------------------------------------------------------;
-; Handle SysRq key [2/2] (here if ARCH_TD3300 or KB_EXT_RELOCATE)
-; Input: [SI] = KB_FLAGS2
-;----------------------------------------------------------------------------;
-EKB_INT_SYSRQ_2 PROC
-			ASSUME DS:_BDA
-	MOV	[SI], AL				; save KB flag
-	MOV	AL, EOI 				; End of Interrupt OCW
-	OUT	INT_P0, AL				; write EOI to port 0
-	MOV	AH, 85H				; System Request Key Pressed fn
-	XCHG	AL, DH				; restore AL
-	AND	AL, 1					; AL = 1 if break, 0 if make
-	INT	15H
-EKB_INT_SYSRQ_2_DONE:
-	RET
-EKB_INT_SYSRQ_2 ENDP
-			ENDIF				; /IF EKB_INT_SR EQ 1
 
 			IF KB_EXT_RELOCATE NE 0
 ;----------------------------------------------------------------------------;
