@@ -302,19 +302,15 @@ EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
-EKB_XTRA_KEY	=	0		; handle Intl1/OEM Extra key (+4 bytes)
+EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
-KB_CTLALT_CS	=	0		; clear/set key Ctrl/Alt flags (not toggle)
 KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
+KB_CTLALT_CS	=	0		; clear/set (not toggle) ctrl/alt flags (if NOT KB_EXT)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
 IPL_SW_WARM		=	0		; 1=when IPL DIP SW1-1 is OFF always WARM boot
 FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
-
-				IF CPU_TYPE EQ CPU_V20
-EKB_XTRA_KEY	=	1 		; Intl1/OEM key fits on V20 only
-				ENDIF
 
 ;----------------------------------------------------------------------------;
 ; New, experimental/testing versions of core features in 0.8b.
@@ -322,6 +318,8 @@ EKB_XTRA_KEY	=	1 		; Intl1/OEM key fits on V20 only
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
 INT_10_EXP_CRTC	EQU	1		; experimental INT 10h CRTC writing
+EKB_CA_HOLD		EQU	0		; ensure ctrl/alt set in KB_FLAGS1 if 
+						;  either is held (+14 bytes needed)
 
 ;----------------------------------------------------------------------------;
 ; Hardware hacks!
@@ -746,8 +744,6 @@ ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 ;
 ;FDC_ENABLE		=	0			; remove FDC to enable Ext. KB
 ;ROM_SIZE		EQU	10			; increase ROM size to 10 K
-	ELSE
-EKB_XTRA_KEY	=	0			; don't use extra key if not ext
 	ENDIF
 
 	IFDEF ROM_SIZE
@@ -7789,6 +7785,8 @@ INT_KB_CHECK_CTRL_NUM:
 ;	1	1	0	52h	5200 8080
 ;
 KB_INT_IS_NUM:
+	TEST	DL, MASK K1AL				; is ALT held?
+	JNZ	KB_INT_CHAR					; if so, do nothing
 	TEST	DL, MASK K1NL				; is NUM LOCK on?
 	JZ	KB_INT_CHAR					; if not, do nothing
 	CMP	AL, EKB_DELETE				; is higher than Del key?
@@ -7803,6 +7801,16 @@ KB_INT_IS_NUM:
 	TEST	DL, MASK K1LS OR MASK K1RS		;  behavior and jump ahead
 	JZ	KB_INT_UC					; jump if no shift held
 	JMP	SHORT KB_INT_SHIFT
+
+			IF KB_EXT EQ 1
+;----------------------------------------------------------------------------;
+; Emit a feeble meep and exit without EOI or clearing E0 flag.
+; (TODO: figure out a way to not have to duplicate this due to jump lengths)
+;
+INT_KB_MEEP_DONE:
+	CALL	MEEP						; meep, block lower IRQs
+	JMP	SHORT INT_KB_DONE_EOI			; exit INT w/EOI, don't clear E0/E1
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; KB Ctrl-NumLock Screen Pause
@@ -7837,12 +7845,14 @@ INT_KB_PAUSE_LOOP:
 	JNZ	INT_KB_PAUSE_LOOP				; loop until clear
 	JMP	SHORT INT_KB_DONE_NO_EOI		; exit INT without EOI
 
+			IF KB_EXT EQ 0
 ;----------------------------------------------------------------------------;
 ; Emit a feeble meep and exit without EOI or clearing E0 flag.
 ;
 INT_KB_MEEP_DONE:
 	CALL	MEEP						; meep, block lower IRQs
 	JMP	SHORT INT_KB_DONE_EOI			; exit INT w/EOI, don't clear E0/E1
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Handle Shift-PrtSc, clear E0/E1 and exit without EOI.
@@ -8276,27 +8286,36 @@ INT_KB_NOT_ICNS:
 ;
 	TEST	AL, MASK K1AL OR MASK K1CT		; is Alt or Ctrl?
 	JZ	INT_KB_NOT_ICNS_1				; jump if not
-	SHR	AL, 1						; adjust for KB_FLAGS2
+			IF KB_EXT EQ 1
+	CALL	INT_EKB_CTLALT				; handle ext. ctrl+alt KB flags
+				IF EKB_CA_HOLD EQ 1
+	JC	INT_KB_DONE_3				; other side still held, keep
+								; ctrl/alt bits in KB_FLAGS1
+				ENDIF
+			ELSE
+	SHR	AL, 1						; shift KB_FLAGS1 bits into KB_FLAGS2
 	SHR	AL, 1
-			IF KB_CTLALT_CS EQ 1
-	OR	_KB_FLAGS2, AL				; set flag bit
-	TEST	AH, AH					; is a break code?
-	JNS	INT_KB_NOT_ICNS_0				; if not, done
+				IF KB_CTLALT_CS EQ 1
+	OR	_KB_FLAGS2, AL				; set key flag(s) (assume key pressed)
+	TEST	AH, AH					; is a make code?
+	JNS	INT_KB_NOT_ICNS_1				; if so, done
+				ENDIF
+	XOR	_KB_FLAGS2, AL				; break - clear flag(s) (key released)
 			ENDIF
-	XOR	_KB_FLAGS2, AL				; clear or toggle flag
-INT_KB_NOT_ICNS_0:
-	MOV	AL, CL					; restore AL
 
+;----------------------------------------------------------------------------;
+; Set or clear KB_FLAGS1 flag. Use CL (original mask), AL may be clobbered.
+;
 INT_KB_NOT_ICNS_1:
 	TEST	AH, AH					; is a break code?
 	JS	INT_KB_FLAG_CLEAR				; if so, clear flag
-	OR	_KB_FLAGS1, AL				; set flag
+	OR	_KB_FLAGS1, CL				; set flag
 	JMP	SHORT INT_KB_DONE_3			; done
 
 INT_KB_FLAG_CLEAR:
-	NOT	AL						; invert mask
-	AND	_KB_FLAGS1, AL				; clear flag
-	CMP	CL, MASK K1AL				; was it ALT key?
+	NOT	CL						; invert mask
+	AND	_KB_FLAGS1, CL				; clear flag
+	CMP	CL, NOT MASK K1AL				; was it ALT key?
 	JNE	INT_KB_DONE_3				; if not, done
 
 INT_KB_IS_FLAG ENDP
@@ -8416,7 +8435,7 @@ KEY_SCAN_TBL_HIGH	LABEL BYTE
 	DB	'0', 52H OR 80H			; 52H		*Ins/0
 	DB	'.', 0				; 53H		Del
 	DB	2 DUP(0)				; 54H		SysReq
-			IF EKB_XTRA_KEY EQ 1
+			IF EKB_XTRA_KEY EQ 1 AND KB_EXT EQ 1
 	DB	2 DUP(0)				; 55H		NoKey
 	DB	'|', '\'				; 56H		ISO Extra Key
 			ENDIF
@@ -12130,6 +12149,23 @@ SPACE ENDP
 EKB_INT_16_1 PROC
 
 ;----------------------------------------------------------------------------;
+; Read keyboard scan code from PPI
+; Output: AH = scan code
+; Size: 15 bytes
+;----------------------------------------------------------------------------;
+KB_READ_SCAN PROC
+	IN	AL, PPI_A 					; read scan code from PPI Port A
+	MOV	AH, AL					; save scan code to AH
+	IN	AL, PPI_B 					; read Control Port B
+	PUSH	AX						; save status, and I/O delay
+	OR	AL, MASK PBKB				; set clear keyboard bit
+	OUT	PPI_B, AL 					; write to Control Port B
+	POP	AX						; restore status, and I/O delay
+	OUT	PPI_B, AL 					; write to Control Port B
+	RET
+KB_READ_SCAN ENDP
+
+;----------------------------------------------------------------------------;
 ; KB_KEY_STATUS: Get keystroke status
 ;----------------------------------------------------------------------------;
 ; Check if a key press is in buffer and return. Does not wait or remove.
@@ -13659,16 +13695,13 @@ EKB_INT_PUT_BUFFER_AL_F0:
 EKB_INT_EXT_SC:
 
 ;----------------------------------------------------------------------------;
-; Check for Right Alt/Ctrl - set EKB_FLAGS and pass through
+; Check for right alt/ctrl - pass through to standard INT 09h with E0 flag
+; still set (left/right ctrl/alt flags handled by INT_EKB_CTLALT).
 ;
 	CMP	CL, EKB_R_CTRL			; Right Ctrl?
-	JNE	EKB_NOT_R_CTRL
-	XOR	BL, MASK KERC			; toggle Right Ctrl flag
-	JMP	SHORT EKB_INT_PASS		; pass back to standard INT 09h
-EKB_NOT_R_CTRL:
+	JE	EKB_INT_PASS			; pass back to standard INT 09h
 	CMP	CL, EKB_R_ALT			; Right Alt?
 	JNE	EKB_CHK_FAKE_SHIFTS		; continue to check fake shifts
-	XOR	BL, MASK KERA			; toggle Right Alt flag
 							; fall through for standard INT 09h
 
 ;----------------------------------------------------------------------------;
@@ -13856,27 +13889,6 @@ EKB_INT_09 ENDP
 ;----------------------------------------------------------------------------;
 ; END of INT 09h Extended Keyboard ISR
 ;----------------------------------------------------------------------------;
-
-;----------------------------------------------------------------------------;
-; Standard INT 09h - relocated code
-;----------------------------------------------------------------------------;
-
-;----------------------------------------------------------------------------;
-; Read keyboard scan code from PPI
-; Output: AH = scan code
-; Size: 15 bytes
-;----------------------------------------------------------------------------;
-KB_READ_SCAN PROC
-	IN	AL, PPI_A 					; read scan code from PPI Port A
-	MOV	AH, AL					; save scan code to AH
-	IN	AL, PPI_B 					; read Control Port B
-	PUSH	AX						; save status, and I/O delay
-	OR	AL, MASK PBKB				; set clear keyboard bit
-	OUT	PPI_B, AL 					; write to Control Port B
-	POP	AX						; restore status, and I/O delay
-	OUT	PPI_B, AL 					; write to Control Port B
-	RET
-KB_READ_SCAN ENDP
 
 ;----------------------------------------------------------------------------;
 ; INT 16h - Extended Keyboard Services
@@ -14137,6 +14149,90 @@ EKB_INT_16 ENDP
 ;----------------------------------------------------------------------------;
 ; END of INT 16h - Extended Keyboard
 ;----------------------------------------------------------------------------;
+
+;----------------------------------------------------------------------------;
+; INT_EKB_CTLALT: Handle set/clear extended ctrl/alt "key depressed" flags
+; (Relocated from INT_09 due to code size)
+;
+; If EKB_CA_HOLD, also ensure that KB_FLAGS1 ctrl/alt flags are set if either
+; left or right ctrl/alt is still held.
+;----------------------------------------------------------------------------;
+; 
+;----------------------------------------------------------------------------;
+; 40:17-18	Standard Keyboard Flags
+;----------------------------------------------------------------------------;
+;KB_FLAGS2 KB_FLAGS1
+; 	    |    3   	- K1AL	ALT key depressed
+; 	    |     2  	- K1CT	CTRL key depressed
+;       1 |			- K2LA	left ALT key depressed
+;        0|			- K2LC	left CTRL key depressed
+;----------------------------------------------------------------------------;
+; 40:96	Extended Keyboard Flags
+;----------------------------------------------------------------------------;
+;          EKB_FLAGS1
+; 	    |    3   	- KERA	right ALT key depressed
+; 	    |     2  	- KERC	right CTRL key depressed
+;----------------------------------------------------------------------------;
+;
+; Input:
+;	AL, CL = MASKed K1CT/K1AL KB_FLAGS1 flags
+;	AH = scan code
+;	SI = OFFSET KB_FLAGS2
+;	DS = BDA
+; Output:
+;	CF = 1 if break and the other ctrl/alt key is still held (EKB_CA_HOLD)
+; Clobbers: AL, DI
+;----------------------------------------------------------------------------;
+			ASSUME DS:_BDA
+INT_EKB_CTLALT PROC
+;----------------------------------------------------------------------------;
+; Assume right side ctrl/alt key (KERC/KERA are same position as K1CT/K1AL)
+;
+	LEA	DI, _EKB_FLAGS1			; DI = EKB_FLAGS1 (right key flags)
+	TEST	BYTE PTR [DI], MASK KEE0	; extended scan code (right key)?
+	JNZ	INT_EKB_CTLALT_MAKE		; if so, AL is already right key flag
+
+;----------------------------------------------------------------------------;
+; Is actually left side ctrl/alt key
+;
+	MOV	DI, SI				; DI = KB_FLAGS2 (left key flags)
+			IF CPU_TYPE EQ CPU_V20
+	SHR	AL, K1AL-K2LA			; shift KB_FLAGS1 bits into KB_FLAGS2
+							;  bit positions (K1AL->K2LA)
+			ELSE
+			REPT K1AL-K2LA
+	SHR	AL, 1					; shift KB_FLAGS1 bits into KB_FLAGS2
+			ENDM
+			ENDIF
+INT_EKB_CTLALT_MAKE:
+	OR	[DI], AL				; set key flag(s) (assume key pressed)
+	TEST	AH, AH				; is a make code?
+	JNS	INT_EKB_CTLALT_DONE		; if so, done
+	XOR	[DI], AL				; break key - clear flag(s) (key released)
+
+			IF EKB_CA_HOLD EQ 1
+;----------------------------------------------------------------------------;
+; Ensure KB_FLAGS1 ctrl/alt flags are set if either are held
+;
+	MOV	AL, _KB_FLAGS2			; AL = current left key flags
+			IF CPU_TYPE EQ CPU_V20
+	SHL	AL, KERA-K2LA			; shift K2LA/K2LC into KERA/KERC
+			ELSE
+				REPT KERA-K2LA
+	SHL	AL, 1					; shift K2LA/K2LC into KERA/KERC
+				ENDM
+			ENDIF				; /CPU_TYPE EQ CPU_V20
+	OR	AL, _EKB_FLAGS1			; OR with current right key flags
+	TEST	AL, CL				; either side still held?
+	JZ	INT_EKB_CTLALT_DONE		; if not, done (CF=0)
+	STC						; return with CF=1 - Do not clear KB_FLAGS1
+							;  flag (either left or right still held)
+			ENDIF				; /EKB_CA_HOLD EQ 1
+
+INT_EKB_CTLALT_DONE:
+	RET
+INT_EKB_CTLALT ENDP
+
 EKB_INT ENDP
 			ENDIF				; /IF KB_EXT EQ 1
 
