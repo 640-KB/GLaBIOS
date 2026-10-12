@@ -303,7 +303,7 @@ EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
-KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock keys
+KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock and Insert keys
 KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
 KB_CTLALT_CS	=	0		; clear/set (not toggle) ctrl/alt flags (if NOT KB_EXT)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
@@ -318,8 +318,8 @@ FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
 INT_10_EXP_CRTC	EQU	1		; experimental INT 10h CRTC writing
-EKB_CA_HOLD		EQU	0		; ensure ctrl/alt set in KB_FLAGS1 if 
-						;  either is held (+14 bytes needed)
+EKB_CA_HOLD		EQU	1		; ensure ctrl/alt set in KB_FLAGS1 if
+						;  either is held
 
 ;----------------------------------------------------------------------------;
 ; Hardware hacks!
@@ -817,6 +817,14 @@ POST_BANNER		=	0			; hide GLaBIOS banner
 ;
 	IF CPU_TYPE EQ CPU_V20
 .186
+	ENDIF
+
+;----------------------------------------------------------------------------;
+; Disable MASM 6's "feature" that converts out-of-range short jumps to a 
+; near jump without so much as a notice, adding way too many bytes.
+;
+	IFDEF NOLJMP_ON
+	OPTION NOLJMP
 	ENDIF
 
 ROM_TOP_OFFSET	EQU	( 64 - ROM_SIZE_K ) SHL 10	; ROM offset start
@@ -8086,6 +8094,7 @@ CHECK_TOP_ROW_NUM:
 ; Uses table INT_KB_ALT_SKIP
 ;
 INT_KB_NOT_ALT_000:
+	MOV	_KB_ALT, CH					; non-keypad key, clear Alt+000 sum
 	XCHG	AX, BX					; restore AX
 	MOV	DI, OFFSET INT_KB_ALT_SKIP
 	MOV	CL, 12					; L_INT_KB_ALT_SKIP
@@ -9597,7 +9606,7 @@ FDC_RECAL_SEEK_TEST ENDP
 ; Handle SysRq key [1/2] (partially relocated due to contiguous ROM space)
 ;----------------------------------------------------------------------------;
 ; The SysRq key calls INT 15h, AH=85h on both key down and key up. The value
-; of AL is passed as 0 for key down and 1 for key down to INT 15h.
+; of AL is passed as 0 for key down and 1 for key up to INT 15h.
 ; https://stanislavs.org/helppc/int_15-85.html
 ;----------------------------------------------------------------------------;
 ; Input:
@@ -13711,8 +13720,6 @@ EKB_INT_EXT_SC:
 EKB_INT_PASS:
 	CMP	AL, L_KEY_SCAN_TBL / 2		; is scan code valid?
 	JGE	EKB_INT_EXIT_CLR_E0		; if not, discard make code (55H-7FH)
-	MOV	_EKB_FLAGS, BX			; save BL=EKB_FLAGS1, BH=EKB_FLAGS2
-	;MOV	_KB_FLAGS, DX			; save standard flags (unnecessary)
 	RET
 
 ;----------------------------------------------------------------------------;
@@ -13729,7 +13736,6 @@ EKB_CHK_FAKE_SHIFTS:
 ;----------------------------------------------------------------------------;
 EKB_INT_EXIT_CLR_E0:				; cleared by INT_KB_DONE
 EKB_INT_EXIT:
-	MOV	_EKB_FLAGS, BX			; save BL=EKB_FLAGS1, BH=EKB_FLAGS2
 EKB_INT_EXIT_NO_BX:
 	POP	CX
 	JMP	INT_KB_DONE				; clear E0/E1, EOI and exit INT
@@ -13744,7 +13750,6 @@ EKB_INT_PUT_BUFFER_AH_E0:
 ; EXIT 4: Put Extended key in buffer, clear E0/E1 flags and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER:
-	MOV	_EKB_FLAGS, BX			; save EKB_FLAGS
 	POP	CX					; discard RET
 	JMP	KB_INT_IS_PAUSE			; Check for pause, put in buffer, 
 							;  clear E0/E1, exit
@@ -13767,6 +13772,10 @@ EKB_INT_CHK_EDIT:
 EKB_INT_NOT_INS_BK:
 	CMP	AL, EKB_INS				; is Insert make?
 	JNE	EKB_INT_NOT_INS
+			IF KB_ICNS_REP_CHK EQ 1
+	TEST	DH, DH				; is Insert already held (K2IN)?
+	JS	EKB_INT_EXIT_CLR_E0		; if so, discard typematic repeat
+			ENDIF
 	XOR	_KB_FLAGS, DBW < MASK K2IN, MASK K2IN > ; toggle Insert/down
 							; fall through harmlessly
 EKB_INT_NOT_INS:
@@ -13974,15 +13983,13 @@ INT_16_5 PROC
 	XCHG	AX, CX				; AX = char/code, CX = saved AH
 	XOR	CL, CL				; assume success status = 0
 	CALL	KB_PUT_BUFFER			; put AX into KB buffer
-	JZ	INT_16_5_FULL			; ZF if buffer is full
+	JNZ	INT_16_5_DONE			; ZF if buffer is full
+	INC	CX					; 1 = buffer full
 INT_16_5_DONE:
 	XCHG	AX, CX				; restore AH and CX
 	POP	DI
 EKB_INT_16_RET:
 	RET
-INT_16_5_FULL:
-	INC	CX					; 1 = buffer full
-	JMP	SHORT INT_16_5_DONE
 INT_16_5 ENDP
 
 ;----------------------------------------------------------------------------;
@@ -14105,7 +14112,7 @@ INT_16_STD_FILTER ENDP
 ; Output:
 ;  AL = KBFLAGS1 (40:17)
 ;  AH = KBFLAGS3 (40:96) and KBFLAGS2 (40:18):
-;	 7 	   |	- KBFLAGS2:2	Sys Req key depressed and held
+;	 7 	   |	- KBFLAGS2:2	SysReq key depressed and held
 ;	  6 	   |	- KBFLAGS2:6	caps-lock key is depressed
 ;	   5	   |	- KBFLAGS2:5	num-lock key is depressed
 ;	    4    |	- KBFLAGS2:4	scroll lock key is depressed
@@ -14128,9 +14135,8 @@ INT_16_12 PROC
 			IF CPU_TYPE EQ CPU_V20
 	ROR	AL, 3					; roll SysReq bit into MSB
 			ELSE
-		REPT 3
-	ROR	AL, 1					; roll SysReq bit into MSB
-		ENDM
+	NEG	AL					; AL = FCH if SysReq bit set or 00H
+	AND	AL, 10000000B			; set SysReq bit into MSB
 			ENDIF
 	OR	AH, AL				; combine rearranged KBFLAGS2 flags
 
