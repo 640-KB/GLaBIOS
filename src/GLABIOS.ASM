@@ -306,6 +306,8 @@ EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock and Insert keys
 KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
 KB_CTLALT_CS	=	0		; clear/set (not toggle) ctrl/alt flags (if NOT KB_EXT)
+KB_RESET		=	1		; reset keyboard on POST: 1=always, 2=cold
+						;  boot only, 0=never (may not work w/all KBs)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -2275,6 +2277,13 @@ PPI_B_BOOT	= PPI_B_BOOT XOR MASK PBTB
 				ENDIF			; /TURBO_TYPE EQ TURBO_REV
 
 			ENDIF				; /ARCH_TYPE EQ ARCH_5150
+
+			IF KB_RESET NE 1
+;----------------------------------------------------------------------------;
+; Do not hold the KB clock low during POST if keyboard is not always reset.
+;
+PPI_B_BOOT	= PPI_B_BOOT OR MASK PBKC
+			ENDIF
 
 				IF (ARCH_TYPE EQ ARCH_EMU) AND (ARCH_SUB_TYPE EQ ARCH_MIST)
 ;----------------------------------------------------------------------------;
@@ -5304,11 +5313,6 @@ POST_BOOT_TYPE ENDP
 ;		IRQ1 would remain high
 ;----------------------------------------------------------------------------;
 POST_KB_RESET PROC
-	MOV	DX, PPI_B 				; DX = PPI port B (61H)
-	IN	AL, DX
-	AND	AL, NOT (MASK PBKB OR MASK PBKC) ; keyboard clock hold LOW and enable
-	OUT	DX, AL				; send to PPI port B
-	XCHG	AX, SI				; save modified PPI port B
 
 ;----------------------------------------------------------------------------;
 ; [31] - Set up and clear keyboard buffer
@@ -5319,19 +5323,27 @@ POST_KB_RESET PROC
 	STOSW 					; write to tail pointer
 	MOV	DI, OFFSET KB_BUF_ST 		; setup buffer start and end
 	STOSW
-	MOV	AL, KB_BUF_END_B			; (AH already 00)
+	MOV	AL, KB_BUF_END_B			; (AH already 0)
 	STOSW						; DI = KB_BUF_ST + 4
+	MOV	DX, PPI_B 				; DX = PPI port B (61H)
 
+			IF KB_RESET EQ 2
+	JWB	KB_NO_RESET				; skip keyboard reset on warm boot
+			ENDIF
+
+			IF KB_RESET NE 0
 ;----------------------------------------------------------------------------;
 ; Hold clock low 20+ ms to signal keyboard to reset. Clear and re-enable.
 ;
+	IN	AL, DX				; (AH already 0)
+	AND	AL, NOT (MASK PBKB OR MASK PBKC) ; keyboard clock hold LOW and enable
+	OUT	DX, AL				; send to PPI port B
 	MOV	AL, 30				; I/O delay for at least 20ms
 	CALL	IO_DELAY_MS
-	XCHG	AX, SI				; restore modified PPI port B
+	IN	AL, DX				; read PPI port B
 
 	OR	AL, MASK PBKB OR MASK PBKC	; keyboard enable clock and clear
 	OUT	DX, AL				; send to PPI port B
-	;PUSH	CX					; give a little more time
 	IO_DELAY_SHORT				; give a little more time
 	AND	AL, NOT MASK PBKB			; keyboard enable (clear low)
 	OUT	DX, AL				; send to PPI port B
@@ -5343,9 +5355,9 @@ POST_KB_RESET PROC
 	PUSH	AX					; save previous INT mask
 	MOV	AL, NOT MASK IRQ1			; unmask only keyboard interrupt
 	OUT	INT_IMR, AL
-			IF POST_TEST_KB NE 0
+				IF POST_TEST_KB NE 0
 	STI 						; enable interrupts
-			ENDIF
+				ENDIF
 
 ;----------------------------------------------------------------------------;
 ; [17] Detect and test conventional memory while waiting for KB byte
@@ -5361,17 +5373,14 @@ POST_KB_RESET PROC
 ; Temporary INT_09_POST interrupt will set 4000H flag on BP
 ; when IRQ1 is received with successful reset code of 0AAh
 ;
-			IF POST_TEST_KB NE 0
-	;STI 						; enable interrupts
+				IF POST_TEST_KB NE 0
 	XOR	CX, CX				; restart reset counter
 KB_RESET_TEST:
-	;IO_DELAY_SHORT				; give a little more time
 	POST_FLAG_TEST  PKI			; KB test flag yet?
 	LOOPZ	KB_RESET_TEST			; Loop until KB flag OR CX is 0 (timeout)
 	CLI 						; disable interrupts again
 	POST_FLAG_FLIP  PKI			; invert PKI flag: 1 = error, 0 = success
-			ENDIF
-	;IO_DELAY_LONG 				; additional delay, CX = 0
+				ENDIF
 	IO_DELAY 					; additional delay, CX = 0
 
 ;----------------------------------------------------------------------------;
@@ -5381,8 +5390,6 @@ KB_RESET_TEST:
 	OR	AL, MASK PBKB OR MASK PBKC	; keyboard enable clock and clear
 	OUT	DX, AL				; send to PPI port B
 	PUSH	CX					; give a little more time, push a 0
-	;POP	CX					; give a little more time
-	;IO_DELAY_SHORT
 	AND	AL, NOT MASK PBKB			; keyboard enable (clear low)
 	OUT	DX, AL				; send to PPI port B
 
@@ -5391,15 +5398,15 @@ KB_RESET_TEST:
 ;
 	IO_DELAY					; wait for another key, CX = 0
 	IN	AL, PPI_A 				; check KB for extraneous key
-			IF POST_TEST_KB NE 0	; all KB tests enabled?
-			IF POST_TEST_KEY NE 0	; Key Stuck test enabled?
+				IF POST_TEST_KB NE 0	; all KB tests enabled?
+				IF POST_TEST_KEY NE 0	; Key Stuck test enabled?
 	TEST	AL, AL				; AL should be 0
 	JZ	KB_HAPPY				; if so, KB is ready
 	POST_FLAG_SET  PKEY			; otherwise set flag for keyboard error
-			ENDIF				; end Key Stuck test
-			ELSE
+				ENDIF				; end Key Stuck test
+				ELSE
 	POST_FLAG_CLR  PKI			; clear any KB error
-			ENDIF
+				ENDIF
 
 KB_HAPPY:
 			ASSUME ES:_IVT
@@ -5413,12 +5420,26 @@ KB_HAPPY:
 	OUT	DX, AL				; send to PPI port B
 	POP	AX					; restore interrupt mask register
 	OUT	INT_IMR, AL
+				IF KB_RESET EQ 2
+	JMP	SHORT KB_SET_IVT
+				ENDIF
+			ENDIF				; /IF KB_RESET NE 0
+
+			IF KB_RESET NE 1
+;----------------------------------------------------------------------------;
+; No keyboard reset: keyboard stays disabled with clock enabled (PPI_B_BOOT)
+;
+KB_NO_RESET:
+	CALL	DETECT_MEMORY			; [17] detect and display memory count
+	XOR	AX, AX
+	MOV	ES, AX				; ES = IVT seg
+KB_SET_IVT:
+			ENDIF				; /IF KB_RESET NE 1
 
 ;----------------------------------------------------------------------------;
 ; Set up the real INT 09H keyboard interrupt handler
 ;
 			ASSUME ES:_IVT
-	;MOV	ES, CX 				; ES = IVT seg (CX is 0 from above)
 	MOV	DI, OFFSET IVT_09 		; DI = INT 9H offset in IVT (24H)
 	MOV	AX, OFFSET INT_09 		; Vector offset
 	STOSW 					; replace in IVT
