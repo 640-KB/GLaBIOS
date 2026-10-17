@@ -3609,7 +3609,7 @@ CPU_REG_TEST:
 	MOV	BP, DI			;  makes it all
 	MOV	SP, BP			;  the way
 	MOV	AX, SP			;  to the end
-	TEST	AX, NOT REG_TEST		; expected result?
+	CMP	AX, DX			; expected result?
 	MOV	BL, BEEP_SL <2,1>		; on Failure: 2 short and 1 long beep
 	JNZ	HALT_ERROR
 		IF (REG_TEST AND 8000H) EQ 0
@@ -5318,13 +5318,11 @@ POST_KB_RESET PROC
 ; [31] - Set up and clear keyboard buffer
 ;----------------------------------------------------------------------------;
 	MOV	AX, OFFSET KB_BUF 		; AX = initial start of buffer
-	MOV	DI, OFFSET KB_BUF_HD 		; DI = buffer head
-	STOSW 					; write to head pointer
-	STOSW 					; write to tail pointer
 	MOV	DI, OFFSET KB_BUF_ST 		; setup buffer start and end
 	STOSW
 	MOV	AL, KB_BUF_END_B			; (AH already 0)
 	STOSW						; DI = KB_BUF_ST + 4
+	CALL	KB_BUF_CLEAR			; set head and tail, AX = KB_BUF (AH = 0)
 	MOV	DX, PPI_B 				; DX = PPI port B (61H)
 
 			IF KB_RESET EQ 2
@@ -5649,12 +5647,12 @@ GET_DISK_PARAMS PROC
 	MOV	BX, CX 				; BX = last cylinder
 	XCHG	BH, BL 				; swap bytes
 			IF CPU_TYPE	EQ CPU_V20
-	ROL	BH, 2 				; rotate high two bits into low bits
+	SHR	BH, 6 				; BX = cylinder (10 bits)
 			ELSE
 	ROL	BH, 1 				; rotate high two bits into low bits
 	ROL	BH, 1
-			ENDIF
 	AND	BH, 11B				; BX = cylinder (10 bits)
+			ENDIF
 	AND	CX, 00111111B			; CX = logical last index of sec/trk
 	MOV	AL, DH
 	INC	AX					; convert heads to 1 index (count)
@@ -5685,7 +5683,6 @@ ENABLE_NMI:
 ;----------------------------------------------------------------------------;
 ; Enable keyboard
 ;
-	CALL	KB_BUF_CLEAR			; clear any stray keys in buffer
 	IN	AL, PPI_B 				; AL = PB0 flags
 	AND	AL, NOT MASK PBKB			; keyboard clear LOW (enable KB)
 	IO_DELAY_SHORT
@@ -6188,7 +6185,8 @@ DETECT_MEMORY ENDP
 ; http://www.ganssle.com/testingram.htm
 ; http://www.paul.de/tips/ramtest.htm
 ; https://www.memtest86.com/tech_memtest-algoritm.html
-; Size: 38 bytes
+;
+; Size: 36 bytes
 ;----------------------------------------------------------------------------;
 MEM_ADDR_TEST PROC
 	MOV	AL, 1					; pattern to rotate
@@ -6204,8 +6202,7 @@ MEM_ADDR_LOOP:
 	NOT	AL					; invert value again
 	CMP	ES:[DI], AL				; is second value the same?
 	JNZ	MEM_ADDR_ERR			; jump if not
-	NOT	AL					; revert value again
-	ROL	AL, 1					; walk test value
+	ROL	AL, 1					; walk (inverted) test value
 	SHR	DI, 1					; move to next address line
 	JNZ	MEM_ADDR_LOOP			; loop until offset is 0
 MEM_ADDR_ERR:
@@ -6859,9 +6856,13 @@ GET_DISK_PARAMS PROC
 	JC	GET_DISK_PARAMS_ERR 		; if error, exit
 	MOV	BX, CX 				; BX = last cylinder
 	XCHG	BH, BL 				; swap bytes
+			IF CPU_TYPE	EQ CPU_V20
+	SHR	BH, 6 				; BX = cylinder (10 bits)
+			ELSE
 	ROL	BH, 1 				; rotate high two bits into low bits
 	ROL	BH, 1
 	AND	BH, 11B				; BX = cylinder (10 bits)
+			ENDIF
 	AND	CX, 00111111B			; CX = logical last index of sec/trk
 	MOV	AL, DH
 	INC	AX					; convert heads to 1 index (count)
@@ -9080,8 +9081,8 @@ FDC_SEEK_DONE:
 	RET
 
 FDC_SEEK_RECAL_ERR:
-	JNZ	FDC_SEEK_DONE			; NZ = timeout/FDC error, status set
-							; ZF = recal failure, set seek error
+	JNZ	FDC_SEEK_DONE			; NZ = timeout/FDC error
+							; ZF = recal failure - seek error
 FDC_SEEK_ERR:
 	OR	_FD_LAST_OP, FDC_ST_ERR_SEEK
 	STC
@@ -10603,16 +10604,16 @@ INT_10_CGA_CHECK:
 INT_10_CGA_DISABLE:
 	XCHG	AX, CX			; save AX
 	PUSH	DX
+				IF CGA_SNOW_REMOVE EQ 3
 	MOV	DX, CGA_STAT		; CGA Status (3DAH)
 INT_10_CGA_WAIT:
 	IN	AL, DX			; get CRTC status register
-				IF CGA_SNOW_REMOVE EQ 3
 	TEST	AL, MASK VSVS OR MASK VSHS	; in HSYNC or VSYNC?
-				ELSE
-	TEST	AL, MASK VSVS 		; is in VSYNC?
-				ENDIF
 	JZ	INT_10_CGA_WAIT		; loop until it is
 	MOV	DL, LOW CGA_CTRL		; CGA Control (3D8H)
+				ELSE
+	CALL	INT_10_CGA_WAIT_VS	; wait for VSYNC, DX = CGA Control
+				ENDIF
 	MOV	AL, 00100101B		; Mode 80x25 text, BW, disable video, blink
 	OUT	DX, AL			; disable video
 	POP	DX
@@ -10665,8 +10666,13 @@ INT_10_6_TXT_CLR_LOOP:
 ; If is CGA 80 column, re-enable the video signal
 ;
 INT_10_6_ENABLE_CGA:
-	MOV	AL, VID_MODE_REG		; reload the current control register
+					IF CGA_SNOW_REMOVE LT 3
+	CALL	INT_10_CGA_WAIT_VS	; resume video at top of a frame (whole
+							;  blank frames, not a torn frame)
+					ELSE
 	MOV	DX, CGA_CTRL
+					ENDIF
+	MOV	AL, VID_MODE_REG		; reload the current control register
 	OUT	DX, AL			; write to CGA Control Register
 				ENDIF
 
@@ -10798,6 +10804,24 @@ INT_10_SCR_GFX ENDP
 
 INT_10_6 ENDP
 INT_10_7 ENDP
+
+			IF CGA_SNOW_REMOVE GT 0 AND CGA_SNOW_REMOVE LT 3
+;----------------------------------------------------------------------------;
+; Wait for CGA vertical retrace (used to blank/unblank video on scroll)
+;----------------------------------------------------------------------------;
+; Output: DX = CGA_CTRL (3D8H)
+; Clobbers: AL
+;----------------------------------------------------------------------------;
+INT_10_CGA_WAIT_VS PROC
+	MOV	DX, CGA_STAT		; CGA Status (3DAH)
+INT_10_CGA_WAIT_VS_LOOP:
+	IN	AL, DX			; get CRTC status register
+	TEST	AL, MASK VSVS		; in vertical retrace?
+	JZ	INT_10_CGA_WAIT_VS_LOOP	; loop until it is
+	MOV	DL, LOW CGA_CTRL		; CGA Control (3D8H)
+	RET
+INT_10_CGA_WAIT_VS ENDP
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; INT 10,8 - Read character and attribute at cursor
