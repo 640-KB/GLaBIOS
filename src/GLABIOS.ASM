@@ -308,6 +308,7 @@ KB_KEY_BUF_EMPTY	=	0		; INT 16h AH=1/11 ret key even if buffer empty
 KB_CTLALT_CS	=	0		; clear/set (not toggle) ctrl/alt flags (if NOT KB_EXT)
 KB_RESET		=	1		; reset keyboard on POST: 1=always, 2=cold
 						;  boot only, 0=never (may not work w/all KBs)
+KB_RESET_WAIT_MS	=	1000		; max wait for KB reset (ms), 0=CPU loop
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -5372,8 +5373,15 @@ POST_KB_RESET PROC
 ; when IRQ1 is received with successful reset code of 0AAh
 ;
 				IF POST_TEST_KB NE 0
-	XOR	CX, CX				; restart reset counter
+				IF KB_RESET_WAIT_MS NE 0
+	MOV	CX, (KB_RESET_WAIT_MS + 9) / 10 ; timeout in 10 ms steps
 KB_RESET_TEST:
+	MOV	AX, 10				; wait 10 ms
+	CALL	IO_DELAY_MS				; CX and DX preserved
+				ELSE
+	XOR	CX, CX				; just use a loop counter
+KB_RESET_TEST:
+				ENDIF
 	POST_FLAG_TEST  PKI			; KB test flag yet?
 	LOOPZ	KB_RESET_TEST			; Loop until KB flag OR CX is 0 (timeout)
 	CLI 						; disable interrupts again
@@ -5411,7 +5419,7 @@ KB_HAPPY:
 	POP	ES 					; ES = IVT seg
 
 ;----------------------------------------------------------------------------;
-; Disable keyboard for rest of POST
+; Disable keyboard until option ROM scan
 ;
 	IN	AL, DX
 	OR	AL, MASK PBKB OR MASK PBKC	; keyboard enable clock and clear
@@ -5482,6 +5490,15 @@ DMA_STATUS_OK:
 	OUT	INT_IMR, AL 			; send to A1 (Port 1)
 
 ;----------------------------------------------------------------------------;
+; Enable keyboard (before option ROMs, as IBM XT)
+;
+	IN	AL, PPI_B 				; AL = PB0 flags
+	AND	AL, NOT MASK PBKB			; keyboard clear LOW (enable KB)
+	IO_DELAY_SHORT
+	;NOP
+	OUT	PPI_B, AL				; send to PPI port B
+
+;----------------------------------------------------------------------------;
 ; [28] Option ROM scan for other ROMs (storage, etc)
 ;----------------------------------------------------------------------------;
 	MOV	AX, SEG _OPT_ROM			; start at 0C800H
@@ -5533,15 +5550,19 @@ FDC_POST_TESTS_DRV:
 				ELSE
 	CALL	FDC_RECAL				; do a recal only
 				ENDIF
+				IF FD_AUTO_DETECT EQ 1
+	JC	FDC_POST_TESTS_DONE		; jump if error: # drives OK in CX
+				ELSE
 	JC	FDC_POST_DRV_ERR			; jump if error
+				ENDIF
 	INC	DX					; DL = next drive
 	LOOP	FDC_POST_TESTS_DRV
 	JMP	SHORT FDC_POST_TESTS_DONE	; tests successful
-FDC_POST_DRV_ERR:					; POST: drive seek error
 				IF FD_AUTO_DETECT EQ 0
+FDC_POST_DRV_ERR:					; POST: drive seek error
 	POST_FLAG_SET  PFSK			; mark in POST error flags
-				ENDIF
 	JMP	SHORT FDC_POST_TESTS_DONE	; end POST test at failed drive
+				ENDIF
 	;LOOP	FDC_POST_TESTS_DRV		;  or continue to next drive
 
 			ELSE				; No POST seek test
@@ -5681,15 +5702,6 @@ ENABLE_NMI:
 			ENDIF
 
 ;----------------------------------------------------------------------------;
-; Enable keyboard
-;
-	IN	AL, PPI_B 				; AL = PB0 flags
-	AND	AL, NOT MASK PBKB			; keyboard clear LOW (enable KB)
-	IO_DELAY_SHORT
-	;NOP
-	OUT	PPI_B, AL				; send to PPI port B
-
-;----------------------------------------------------------------------------;
 ; Check for POST errors and clear warm boot flag
 ;
 	XOR	AX, AX				; AX = 0
@@ -5752,13 +5764,8 @@ CLEAR_POST_SCREEN:
 ;----------------------------------------------------------------------------;
 			IF INT_19_EXP_BOOT EQ 1	; INT 19h will handle retry
 	INT	19H					; call INT 19h disk bootstrap loader
-
-			IF ARCH_SUB_TYPE NE ARCH_NEST
 	INT	18H					; INT 19h should never return...
 							; call INT 18h just in case
-							; TODO: FIX on 8/V S N
-			ENDIF
-	HLT
 
 			ELSE				; Below code will handle retry
 ;----------------------------------------------------------------------------;
@@ -5841,8 +5848,12 @@ BIOS_ROM_SCAN PROC
 CHECK_ROM:
 	MOV	DS, AX 				; DS = starting segment
 	XCHG	AX, BX				; BX = current DS segment
+			IF CPU_TYPE	EQ CPU_V20
+	PUSH	KBP < 2 >				; save next 2K segment boundary len
+			ELSE
 	MOV	AX, KBP < 2 >			; next 2K segment boundary length
 	PUSH	AX					; save for use if no ROM found
+			ENDIF
 	XOR	SI, SI 				; ROM offset to 0
 	LODSW 					; AX = first word (must be 0AA55H)
 	CMP	AX, MAGIC_WORD			; is it an extension ROM?
