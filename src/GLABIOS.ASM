@@ -320,7 +320,7 @@ FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
 ;
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
-INT_10_EXP_CRTC	EQU	1		; experimental INT 10h CRTC writing
+INT_10_EXP_CRTC	EQU	0		; Smaller (-5 bytes) INT 10h CRTC (slightly slower)
 EKB_CA_HOLD		EQU	1		; ensure ctrl/alt set in KB_FLAGS1 if
 						;  either is held
 
@@ -2034,11 +2034,11 @@ TD_WS_R_4	EQU	TD_WS_CR < 0, 0, 0, 0, 0 >	; TD4 - fastest (0 ws all)
 ; The Nest/D-11 seems to have issues when I/O WS is set to 1 reading from a
 ; port address not present that is seemingly related to the number of cards
 ; installed, which can lead to misdetection of interfaces. So the I/O WS
-; is set to 2 during POST and then to 1 for BOOT.
+; is set to 2 during POST and then to 0 for BOOT.
 ;
 			IF ARCH_SUB_TYPE EQ ARCH_NEST
 TD_WS_R	EQU	TD_WS_R_2		; POST: 2 I/O slot ws, 1 I/O RAM ws, 1 board WS
-TD_WS_RB	EQU	TD_WS_R_3		; BOOT: 1 I/O slot ws, 0 I/O RAM ws, 0 board WS
+TD_WS_RB	EQU	TD_WS_R_3		; BOOT: 0 I/O slot ws, 1 I/O RAM ws, 0 board WS
 			ELSE
 ;TD_WS_R	EQU	TD_WS_R_1		; default power on
 TD_WS_R	EQU	TD_WS_R_3		; 0 I/O slot ws, 1 I/O RAM ws, 0 board WS
@@ -11084,7 +11084,9 @@ INT_10_A_CGA:
 	CGA_WAIT_SYNC			; wait for blanking to write memory
 	XCHG	AX, BX			; restore AX
 	STOSB					; write char, skip attribute
+			IF CGA_SNOW_REMOVE EQ 1
 	STI
+			ENDIF
 	INC	DI
 	LOOP	INT_10_A_CGA
 INT_10_A_CGA_DONE:
@@ -11103,7 +11105,9 @@ INT_10_9_CGA_LOOP:
 	CGA_WAIT_SYNC			; wait for blanking to write memory
 	XCHG	AX, BX			; restore AX
 	STOSW
+			IF CGA_SNOW_REMOVE EQ 1
 	STI
+			ENDIF
 	LOOP	INT_10_9_CGA_LOOP
 	JMP	SHORT INT_10_A_CGA_DONE
 INT_10_A_NOT_CGA:
