@@ -460,6 +460,7 @@ UNSAFE_REFRESH	=	1			; go big or go home
 N3_UMA		=	1			; enable UMA bank (E000) on boot
 POST_TEST_PIC_REG	=	1			; PIC reg test (+8 bytes)
 POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
+IPL_SW_FDC		=	0			; match Nest user manual IPL switch
 	ENDIF						; /IF ARCH_SUB_TYPE EQ ARCH_NEST
 	ENDIF						; /IF ARCH_TYPE EQ ARCH_TD3300
 
@@ -5527,7 +5528,15 @@ DMA_STATUS_OK:
 ; [30] Recalibrate and test seek the floppy drive
 ;----------------------------------------------------------------------------;
 FDC_POST PROC
+			IF ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST
+			IF TD_WS_RB AND 80H
+	XOR	AH, AH				; AH = reset (0) (TD_WS_RB signed)
+			ELSE
 	CBW						; AH = reset (0)
+			ENDIF
+			ELSE
+	CBW						; AH = reset (0)
+			ENDIF
 	CWD						; DL = start at drive 0
 			IF IPL_SW_FDC EQ 1
 	TEST_EFLAG	IPL				; IPL switch (floppy installed) set?
@@ -7880,7 +7889,9 @@ INT_KB_PAUSE_EOI:
 ; Loop until Pause flag is cleared. Exit without EOI or clearing E0.
 ;
 INT_KB_PAUSE_LOOP:
+		IF KB_HLT_WAIT EQ 1
 	HLT							; be a good neighbor
+		ENDIF
 	NOP							; let another interrupt happen
 	TEST	_KB_FLAGS2, MASK K2PA			; check the Pause flag
 	JNZ	INT_KB_PAUSE_LOOP				; loop until clear
