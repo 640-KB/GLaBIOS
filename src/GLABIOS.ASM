@@ -114,7 +114,7 @@ VER_NAME		EQU	'GLaBIOS'
 VER_NUM		EQU	'0.8b7'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'09/28/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'11/01/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
@@ -10727,8 +10727,8 @@ INT_10_SCR_GFX PROC
 	MOV	CX, 2				; CL = 2, CH = 0 (needed later for counters)
 	SHL	DH, CL			; rect height * char (row) height / 2 fields
 	SHL	BL, CL			; lines to scroll * char height / 2 fields
-	CMP	VID_MODE, 6			; is 640x200 mode?
-	JZ	INT_10_SCR_GFX_2		; jump if so
+	TEST	VID_MODE, 2			; is 640x200 mode? (6 = 110b, 4/5 = 10xb)
+	JNZ	INT_10_SCR_GFX_2		; jump if so
 
 ;----------------------------------------------------------------------------;
 ; is 320x200/4 color - adjust to 2 bits per pixel (16 bits per glyph)
@@ -10736,7 +10736,7 @@ INT_10_SCR_GFX PROC
 	SHL	DI, 1				; WORD (char) align mem offset
 	SHL	DL, 1				; WORD (char) align rect width
 	SAHF					; set ZF if scroll up
-	JZ	INT_10_SCR_GFX_RDY	; jump if scroll up
+	JZ	INT_10_SCR_GFX_2		; jump if scroll up
 
 ;----------------------------------------------------------------------------;
 ; is 320x200 AND scroll down
@@ -10744,6 +10744,7 @@ INT_10_SCR_GFX PROC
 	INC	DI				; fixup start address for last pixel
 
 INT_10_SCR_GFX_2:
+	MOV	CL, DL			; CX = # of pixels per line (CH = 0)
 	SAHF					; set ZF if scroll up
 	JZ	INT_10_SCR_GFX_RDY	; jump if scroll up
 
@@ -10752,60 +10753,60 @@ INT_10_SCR_GFX_2:
 ;
 	ADD	DI, 240			; fixup bottom row of new rect.
 	NEG	BP				; if scroll down, subtract offset instead
+	NEG	CX				; if scroll down, reverse pixel move (DF=1)
 
 ;----------------------------------------------------------------------------;
 ; ready to begin
 ;
 INT_10_SCR_GFX_RDY:
-	TEST	AL, AL			; is number of lines to scroll 0?
-	JZ	INT_10_SCR_GFX_CLR	; if so, skip move and only clear
-
-;----------------------------------------------------------------------------;
-; Bit block transfer pixel data in video memory
-;
 	MOV	SI, DI			; SI = mem offset of new rectangle
 	MOV	AX, BP			; AL = 1 scanline (80 if up, -80 if down)
 	IMUL	BL				; AX = offset of lines to scroll * +/- 80
 	ADD	SI, AX			; SI = mem offset of old rectangle
 	MOV	AX, ES			; set DS to video regen segment
 	MOV	DS, AX			;  for source (old) rectangle
-	PUSH	BX				; save lines to clear and attribute
-	SUB	DH, BL			; DH = # of lines to write
-	;JZ	INT_10_SCR_GFX_CLR_1	; check that loop > 1 (necessary?)
-	MOV	AX, SI			; save source
-	MOV	BX, DI			; save destination
+	XCHG	AX, BX			; save lines to clear and attribute
+
+;----------------------------------------------------------------------------;
+; Calculate offsets to the interlaced field and next line
+;
+	MOV	BX, CGA_MEM_FLD		; BX = offset to interlaced field
+	SUB	BX, CX
+	SUB	BP, CX			; BP = offset to next line
+	SUB	BP, CGA_MEM_FLD
+	XOR	CX, CX			; CH = 0 (for later)
+	TEST	AL, AL			; is number of lines to scroll 0?
+	JZ	INT_10_SCR_GFX_CLR	; if so, skip move and only clear
+	SUB	DH, AL			; DH = # of lines to write
+
+;----------------------------------------------------------------------------;
+; Bit block transfer pixel data in video memory
+;
 INT_10_SCR_GFX_MOVE_LOOP:
 	MOV	CL, DL			; # of pixels to copy
 	REP	MOVSB				; copy odd field
-	MOV	SI, CGA_MEM_FLD		; vid mem offset for interlaced field
-	LEA	DI, [BX][SI]		; add to line offset
-	ADD	SI, AX
+	ADD	DI, BX			; move to interlaced field
+	ADD	SI, BX
 	MOV	CL, DL			; # of pixels to copy
 	REP	MOVSB				; copy even field
-	ADD	AX, BP			; move to next line
-	ADD	BX, BP
-	MOV	SI, AX			; reset source
-	MOV	DI, BX			; reset dest
+	ADD	DI, BP			; move to next line
+	ADD	SI, BP
 	DEC	DH
 	JNZ	INT_10_SCR_GFX_MOVE_LOOP
-	POP	BX
+	MOV	DH, AL			; # of lines to clear
 
 ;----------------------------------------------------------------------------;
 ; Clear old window rectangle
 ;
-INT_10_SCR_GFX_CLR_1:
-	MOV	DH, BL			; # of lines to clear
 INT_10_SCR_GFX_CLR:
-	MOV	AL, BH			; AL = attribute/color byte to write
-	MOV	SI, DI			; save destination
+	MOV	AL, AH			; AL = attribute/color byte to write
 INT_10_SCR_GFX_CLR_LOOP:
 	MOV	CL, DL			; # of pixels to clear
 	REP	STOSB				; clear odd field
-	LEA	DI, CGA_MEM_FLD[SI]	; vid mem offset for interlaced field
+	ADD	DI, BX			; move to interlaced field
 	MOV	CL, DL			; # of pixels to clear
 	REP	STOSB				; clear even field
-	ADD	SI, BP			; move to next line
-	MOV	DI, SI			; reset dest
+	ADD	DI, BP			; move to next line
 	DEC	DH
 	JNZ	INT_10_SCR_GFX_CLR_LOOP
 	POP	DS
