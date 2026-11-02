@@ -7342,6 +7342,9 @@ INT_16_1 PROC
 INT_16_1_KEY:
 	TEST	SP, SP			; set ZF = 0
 INT_16_1_EXIT:
+		IF KB_HLT_WAIT EQ 1
+	STI					; re-enable interrupts (KB_KEY_STATUS
+		ENDIF				;  returns with IF=0 if empty)
 	POP	SI
 	POP	DS
 	IRET_F				; IRET with current flags
@@ -12254,6 +12257,7 @@ KB_READ_SCAN ENDP
 ;	ZF = 0 if a key pressed (even Ctrl-Break)
 ;	AH = scan code
 ;	AL = ASCII character or zero if special function key
+;	IF = 0 if buffer is empty and KB_HLT_WAIT
 ;----------------------------------------------------------------------------;
 ;	KB_BUF_HD (1Ah) = "head" next character stored in keyboard buffer
 ;	KB_BUF_TL (1Ch) = "tail" next spot available in keyboard buffer
@@ -12264,12 +12268,17 @@ KB_KEY_STATUS PROC
 	LODSW 				; AX = head, SI = tail ptr
 	CMP	AX, [SI]	 		; head == tail?
 		IF KB_KEY_BUF_EMPTY EQ 0
+			IF KB_HLT_WAIT EQ 1
+	JE	KB_KEY_STATUS_RET		; if so, buffer is empty, return with IF=0
+			ELSE
 	JE	KB_KEY_STATUS_DONE	; if so, buffer is empty
+			ENDIF
 		ENDIF
 	XCHG	AX, SI 			; SI = head
 	LODSW 				; AX = buffer[head], SI = next
 KB_KEY_STATUS_DONE:
 	STI					; re-enable interrupts
+KB_KEY_STATUS_RET:
 	RET
 KB_KEY_STATUS ENDP
 
