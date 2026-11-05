@@ -2677,6 +2677,22 @@ TEST_EFLAG	MACRO	FLAG
 		ENDM
 
 ;----------------------------------------------------------------------------;
+; Clear a single low byte equipment flag
+;----------------------------------------------------------------------------;
+; Input: 
+;	FLAG = field name from EQUIP_FLAGS RECORD
+;
+; Requires: DS = BDA
+;----------------------------------------------------------------------------;
+CLR_EFLAG	MACRO	FLAG
+			IF FLAG LT 8
+	AND	BYTE PTR EQUIP_FLAGS, LOW (NOT MASK FLAG)
+			ELSE
+	AND	BYTE PTR EQUIP_FLAGS[1], HIGH (NOT MASK FLAG)
+			ENDIF
+		ENDM
+
+;----------------------------------------------------------------------------;
 ; Set a single GLaBIOS flag
 ;----------------------------------------------------------------------------;
 ; Input:
@@ -2686,7 +2702,7 @@ TEST_EFLAG	MACRO	FLAG
 ;----------------------------------------------------------------------------;
 SET_GFLAG	MACRO	FLAG, FLAG_CLR
 			IFNB	<FLAG_CLR>
-	AND	GB_FLAGS, MASK FLAG		; clear existing flag(s)
+	AND	GB_FLAGS, NOT MASK FLAG		; clear existing flag bits
 			ENDIF
 	OR	GB_FLAGS, MASK FLAG		; set flag(s)
 		ENDM
@@ -4423,10 +4439,11 @@ SETTINGS_5150:
 SETTINGS_FE2010:
 	AND	AL, NOT MASK PBSW			; select register for PPI Bits 4-7
 	OUT	PPI_B, AL				; port 61H Control Register
-	AND	AL, MASK PBTB			; Turbo bit set?
-	JZ	SETTINGS_FE2010_1			; jump if not turbo (AH already 0)
-	MOV	AX, DBW <FE_CR <,,,,1,>>	; set AH default with FPU bit, clear AL
-SETTINGS_FE2010_1:
+			IF PPI_B_BOOT AND MASK PBTB	; booting to turbo?
+	MOV	AX, DBW <FE_CR <,,,,1,>>	; AH = boot speed with FPU bit, clear AL
+			ELSE
+	MOV	AX, DBW <FE_CR <FE_SPD_LO,,,,1,>> ; AH = 4.77 MHz with FPU bit, clear AL
+			ENDIF
 	OUT	PPI_C, AL				; write 0 to port 62H Switch Register
 	IN	AL, PPI_C				; port 62H Switch Register
 			IF CPU_TYPE EQ CPU_V20
@@ -4543,13 +4560,6 @@ IPL_SW_WARM_DONE:
 	POP	AX					; AL = original settings, AH = 0
 	OUT	PPI_B, AL				; restore original settings
 
-			IF ARCH_SUB_TYPE EQ ARCH_VEN888
-;----------------------------------------------------------------------------;
-; Set initial speed for Vendex 888-XT
-;
-	CALL	TOGGLE_TURBO			; set speed according to PPI (reversed)
-			ENDIF
-
 			IF ARCH_TYPE EQ ARCH_TD3300
 			IF TD_WS_SETUP EQ 1
 ;----------------------------------------------------------------------------;
@@ -4624,6 +4634,14 @@ HELLO_WORLD:
 	INT	10H					;  DX = position
 	MOV	CURSOR_DEFAULT, CX		; save to BDA for Turbo toggle
 
+			IF ARCH_SUB_TYPE EQ ARCH_VEN888
+;----------------------------------------------------------------------------;
+; Set initial speed and cursor for Vendex 888-XT
+;
+	IN	AL, PPI_B				; read PPI
+	CALL	TOGGLE_TURBO			; set speed according to PPI (reversed)
+			ENDIF
+
 			IF POST_BANNER EQ 1
 ;----------------------------------------------------------------------------;
 ; Display VERSION notice in bottom left
@@ -4645,7 +4663,7 @@ HELLO_WORLD:
 		;IF ARCH_TYPE EQ ARCH_TD3300
 		;IF ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST
 		;IF IS_TURBO AND (ARCH_TYPE NE ARCH_TD3300 OR ARCH_TYPE NE ARCH_FE2010)
-			IF ARCH_TYPE EQ ARCH_TURBO
+			IF ARCH_TYPE EQ ARCH_TURBO AND ARCH_SUB_TYPE NE ARCH_VEN888
 	JMP	SHORT POST_DETECT_PORTS
 			ELSE
 	JMP	NEAR PTR POST_DETECT_PORTS
@@ -5618,7 +5636,12 @@ HDD_POST PROC
 	JC	HDD_POST_NONE			; if CF, no HD or reset failure
 
 	MOV	DL, 80H
+			IF POST_HD_PARMS EQ 1
 	CALL	GET_DISK_PARAMS			; return # HD's in DX
+			ELSE
+	MOV	AH, 8					; get drive params: DL = # drives
+	INT	13H
+			ENDIF
 	JC	HDD_POST_NONE
 
 			IF POST_HD_COUNT EQ 1
@@ -5631,13 +5654,15 @@ HDD_POST PROC
 	POST_COL_1	POST_HDD, POST_CLR_VAL2	; no FDC, display HDD in column 1
 			ENDIF
 
+			IF POST_HD_PARMS EQ 1
 	PUSH	DX					; save drive count
+			ENDIF
 	XCHG	AX, DX				; AL = drive count
 	CALL	NIB_HEX				; write as hex to console (clobs AX)
 	POST_COL_END_NL				; end column
-	POP	CX					; CX = drive count
 
 			IF POST_HD_PARMS EQ 1
+	POP	CX					; CX = drive count
 	JCXZ	HDD_POST_DONE			; reset passed but 0 drives
 
 ;----------------------------------------------------------------------------;
@@ -5652,7 +5677,7 @@ HDD_POST_SHOW_LOOP:
 			ENDIF				; ENDIF POST_HD_COUNT EQ 1
 	JMP	SHORT HDD_POST_DONE
 
-			IF INT_19_EXP_BOOT EQ 1
+			IF INT_19_EXP_BOOT EQ 1 AND POST_HD_PARMS EQ 1
 ;----------------------------------------------------------------------------;
 ;  Get Hard Drive Parameters
 ;----------------------------------------------------------------------------;
@@ -5719,7 +5744,6 @@ ENABLE_NMI:
 ;----------------------------------------------------------------------------;
 ; Display any POST errors
 ;
-POST_ERROR:
 	PRINT_SZ  POST_ERR			; display "Post Error"
 	MOV	AX, BP				; AX = POST error flags
 	CALL	WORD_HEX				; display POST error value
@@ -6127,8 +6151,10 @@ DONE_ZERO_ALL_RAM:
 TD_MEM_CLEAR_DONE:
 			IF ARCH_SUB_TYPE EQ ARCH_NEST
 ;----------------------------------------------------------------------------;
-; Restore N3/D-11 bank register
+; Restore N3/D-11 bank and control register
 ;
+	MOV	AL, 0AH				; reset to first bank
+	OUT	N3_MEM, AL				; write to bank register
 	POP	AX					; get saved register
 	OUT	N3_CTRL, AL				; reset
 			ENDIF				; ARCH_SUB_TYPE EQ ARCH_NEST
@@ -9737,7 +9763,7 @@ INT_1E	DBT 	<DNB <12, 15>, 0010B, 37, 2, 8, 42, 0FFH, 80, 0F6H, 25, 4>
 ; Things you must do (on all calls):
 ; - Verify printer is within range 0-2.
 ; - Verify printer index is detected and get I/O address.
-; - Return AH = 0 if any of the above are not met.
+; - Return AH = 0 if the port is not detected (AH preserved if DX not valid).
 ; - Do the function call
 ; - Get port status and return in AH for any valid calls.
 ;----------------------------------------------------------------------------;
