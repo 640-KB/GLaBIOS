@@ -4656,8 +4656,6 @@ HELLO_WORLD:
 ; KB ISR Toggle Turbo mode on/off
 ;----------------------------------------------------------------------------;
 INT_KB_TOGGLE_TURBO PROC
-	MOV	AL, EOI 					; End of Interrupt OCW
-	OUT	INT_P0, AL					; write EOI to port 0
 			IF ARCH_TYPE EQ ARCH_TD3300
 	IN	AL, TD_TURBO				; read current state
 				IF ARCH_SUB_TYPE EQ ARCH_NEST
@@ -6023,6 +6021,9 @@ DETECT_MEMORY PROC
 ;
 	MOV	DX, KBP < 16 >			; Start at second 16KB block para
 	MOV	ES, DX				; ES = seg 0400H
+			IF ARCH_TYPE EQ ARCH_5150
+	JCXZ	BLOCK_LOOP_DONE			; SW2 = 16K: no more blocks to detect
+			ENDIF
 BLOCK_LOOP:
 	CALL	MEM_ADDR_TEST			; address test on 16KB RAM block at ES
 	JNZ	BLOCK_LOOP_DONE			; exit loop if test failed
@@ -6143,11 +6144,12 @@ TD_MEM_CLEAR_DONE:
 ; Compare the result read from memory to the expected results to determine
 ; which bit(s) did not match.
 ;
-; Error will be displayed as SEG:OFF BBBB.
+; Error will be displayed as 'SEG:OFF BBBB' if memory error or
+; 'PARITY SEG' if parity error.
 ;
 ; - SEG: location/bank in memory of the failed IC, which can be calculated
 ;   using the following:
-;   http://minuszerodegrees.net/5160/ram/5160_ram_201_error_breakdown.jpg
+;   https://minuszerodegrees.net/5160/ram/5160_ram_201_error_breakdown.jpg
 ; - OFF: offset where the failure occurred
 ; - BBBB: bit pattern difference between what was expected and what was 
 ;   read. This should reveal which IC in that bank failed.
@@ -6155,30 +6157,33 @@ TD_MEM_CLEAR_DONE:
 ; Input:
 ; 	DL = 0 if no parity error, bit 7 or 6 set if error
 ;	CX = pattern checked (from MEM_TEST)
-;
+;	DI = offset+2 last accessed
+; Clobbers: AX, BX, CX, DI, SI (if not ARCH_TD3300)
+;----------------------------------------------------------------------------;
 DETECT_MEMORY_ERR:
-	XCHG	AX, CX				; AX = pattern checked
 			IF ARCH_TYPE EQ ARCH_TD3300
 	PUSH	SI					; preserve SI for TD3300_MEM_CLEAR
 			ENDIF
 	POST_FLAG_SET  PMEM			; set POST Memory error flag
 	CALL	CRLF					; start on new line
 	POST_COL_1	POST_ERR_ERR, RED
+	TEST	DL, DL				; was there a parity error?
+	JZ	DETECT_MEMORY_ERR_2		; jump if not
+	PRINT_SZ  NMI_ERR_PAR[1]		; print 'PARITY' (skip leading space)
+	MOV	DI, ES				; DI = segment of error
+	JMP	SHORT DETECT_MEMORY_ERR_3	; display only the segment
+DETECT_MEMORY_ERR_2:
+	XCHG	AX, CX				; AX = pattern checked
 	DEC	DI					; move back to last address
 	DEC	DI
 	XOR	AX, ES:[DI]				; determine incorrect bit(s)
 	XCHG	AX, DI				; DI = bit pattern, AX = err offset
 	MOV	BX, ES				; segment of error
 	CALL	DWORD_HEX				; write address
-	TEST	DL, DL				; was there a parity error?
-	JZ	DETECT_MEMORY_ERR_2		; jump if not
-	PRINT_SZ  NMI_ERR_PAR			; print 'PARITY'
-	JMP	SHORT DETECT_MEMORY_ERR_DONE
-DETECT_MEMORY_ERR_2:
+DETECT_MEMORY_ERR_3:
 	CALL	SPACE
-	XCHG	AX, DI				; restore failed bit pattern
+	XCHG	AX, DI				; AX = failed bit pattern or segment
 	CALL	WORD_HEX
-DETECT_MEMORY_ERR_DONE:
 	POST_COL_END
 			IF ARCH_TYPE EQ ARCH_TD3300
 	POP	SI
@@ -7018,12 +7023,12 @@ INT_14_0_SET_PSW:
 	XCHG	AX, BX 			; AL = parity, stop and word bits
 	XCHG	DX, DI 			; DX = 3FB/2FB, DI = 3F8/2F8
 	OUT	DX, AL			; set LCR parity, stop and word bits
-	XCHG	DX, DI 			; DX = 3F8/2F8, DI = 3FB/2FB
 ;----------------------------------------------------------------------------;
 ; Disable IER
 ;
 	XOR	AX, AX 			; AL = 0
-	INC	DX 				; DX = 3F9/2F9
+	DEC	DX 				; DX = 3FA/2FA
+	DEC	DX 				; DX = 3F9/2F9
 	OUT	DX, AL			; DX = 3F9 - Interrupt Enable Register (IER) disabled
 	DEC	DX 				; DX = 3F8
 						; fall through to get status
@@ -8103,8 +8108,8 @@ INT_KB_ALT_AND_CTRL:
 	JNE	INT_KB_ALT_MAYBE_CTRL
 
 	CLI
-	CALL	INT_KB_TOGGLE_TURBO			; EOI, beep and toggle speed
-	JMP	SHORT INT_KB_DONE_NO_EOI		; exit and discard key
+	CALL	INT_KB_TOGGLE_TURBO			; beep and toggle speed
+	JMP	SHORT INT_KB_DONE_EOI			; EOI, exit and discard key
 			ELSE
 	JMP	SHORT INT_KB_ALT_MAYBE_CTRL
 			ENDIF
@@ -10090,7 +10095,7 @@ INT_10_0 PROC
 	PUSHX	BX, DX, BP, CX, SI
 			ENDIF
 	MOV	DI, OFFSET VID_MODE		; start with VID_MODE (49H)
-	CMP	AL, 7					; is new video mode > 7?
+	CMP	AL, 7					; is new video mode >= 7?
 	JB	INT_10_0_1				; if not, is valid mode
 	MOV	AL, [DI]				; otherwise use current mode
 INT_10_0_1:
@@ -14216,7 +14221,7 @@ INT_16_12 PROC
 			IF CPU_TYPE EQ CPU_V20
 	ROR	AL, 3					; roll SysReq bit into MSB
 			ELSE
-	NEG	AL					; AL = FCH if SysReq bit set or 00H
+	ADD	AL, 10000000B - MASK K2SQ 	; roll SysReq bit into MSB
 	AND	AL, 10000000B			; set SysReq bit into MSB
 			ENDIF
 	OR	AH, AL				; combine rearranged KBFLAGS2 flags
