@@ -8711,12 +8711,11 @@ INT_13_0_2:
 	CALL	FDC_WAIT_SENSE			; wait for FDC to signal interrupt
 	JC	INT_13_0_RESET_BAD		; jump if FDC read/sense error
 	CMP	AL, FDC_ST0 < 11B >		; was successful reset?
-	JZ	INT_13_0_RESET_DONE		; jump if success, AH = 0
+	JZ	INT_13_0_RESET_OK			; jump if success, FD_LAST_OP = 0
 INT_13_0_RESET_BAD:
-	MOV	AH, FDC_ST_ERR_FDC		; otherwise, controller failure
-INT_13_0_RESET_DONE:
-	MOV	_FD_LAST_OP, AH			; set last result
-	JNZ	INT_13_SET_MOTOR_CT		; exit on error with AH already set
+	OR	_FD_LAST_OP, FDC_ST_ERR_FDC	; otherwise, controller failure
+	JMP	SHORT INT_13_DONE			; exit on error, AH = FD_LAST_OP
+INT_13_0_RESET_OK:
 
 ;----------------------------------------------------------------------------;
 ; (Re)send Specify bytes to FDC
