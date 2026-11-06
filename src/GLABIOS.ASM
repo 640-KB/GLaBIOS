@@ -6043,17 +6043,14 @@ DETECT_MEMORY PROC
 ;----------------------------------------------------------------------------;
 ; Detect RAM size in 16K blocks
 ;
-	MOV	DX, KBP < 16 >			; Start at second 16KB block para
-	MOV	ES, DX				; ES = seg 0400H
-			IF ARCH_TYPE EQ ARCH_5150
-	JCXZ	BLOCK_LOOP_DONE			; SW2 = 16K: no more blocks to detect
-			ENDIF
+	XOR	DX, DX				; first block 0000h (already tested)
 BLOCK_LOOP:
-	CALL	MEM_ADDR_TEST			; address test on 16KB RAM block at ES
-	JNZ	BLOCK_LOOP_DONE			; exit loop if test failed
 	ADD	DH, HIGH KBP < 16 >		; add 400h paras (16 KB)
-	MOV	ES, DX
-	LOOP	BLOCK_LOOP				; loop until MAX_RAM
+	MOV	ES, DX				; ES = next block to test
+	JCXZ	BLOCK_LOOP_DONE			; exit if reached MAX_RAM
+	DEC	CX
+	CALL	MEM_ADDR_TEST			; address test on 16KB RAM block at ES
+	JZ	BLOCK_LOOP				; next block if test passed
 BLOCK_LOOP_DONE:
 
 ;----------------------------------------------------------------------------;
@@ -6704,11 +6701,31 @@ L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
 
 			IF EKB_INT_SR EQ 1
 ;----------------------------------------------------------------------------;
-; Handle SysRq key [2/2]
-; Input: [SI] = KB_FLAGS2
+; Handle SysRq key
 ;----------------------------------------------------------------------------;
-EKB_INT_SYSRQ_2 PROC
-			ASSUME DS:_BDA
+; The SysRq key calls INT 15h, AH=85h on both key down and key up. The value
+; of AL is passed as 0 for key down and 1 for key up to INT 15h.
+; https://stanislavs.org/helppc/int_15-85.html
+;----------------------------------------------------------------------------;
+; Input:
+;	AL: SysRq scan code - make: 54H, break: D4H
+;	DL/DH: Extended keyboard flags
+;
+; Clobbers: AX, DH
+;----------------------------------------------------------------------------;
+		ASSUME DS:_BDA
+EKB_INT_SYSRQ PROC
+	ROL	AL, 1					; make/break bit into low bit
+	XCHG	AL, DH				; save AL
+	JC	KB_SYSRQ_BREAK			; if break code, proceed
+	TEST	AL, MASK K2SQ			; SysRq already held?
+	JNZ	EKB_INT_SYSRQ_DONE		; if so, exit
+KB_SYSRQ_MAKE:					; K2SQ is 0
+	OR	AL, MASK K2SQ			; set SysRq flag
+	JMP	SHORT KB_SYSRQ_INT		; go time
+KB_SYSRQ_BREAK:					; K2SQ 0 or 1
+	AND	AL, NOT MASK K2SQ			; clear SysRq flag
+KB_SYSRQ_INT:
 	MOV	[SI], AL				; save KB flag
 	MOV	AL, EOI 				; End of Interrupt OCW
 	OUT	INT_P0, AL				; write EOI to port 0
@@ -6716,9 +6733,11 @@ EKB_INT_SYSRQ_2 PROC
 	XCHG	AL, DH				; restore AL
 	AND	AL, 1					; AL = 1 if break, 0 if make
 	INT	15H
-EKB_INT_SYSRQ_2_DONE:
 	RET
-EKB_INT_SYSRQ_2 ENDP
+EKB_INT_SYSRQ_DONE:
+	POP	CX					; discard caller RET
+	JMP	EKB_INT_EXIT_POP_EOI		; send EOI and exit
+EKB_INT_SYSRQ ENDP
 			ENDIF				; /IF EKB_INT_SR EQ 1
 
 EKB_INT_16_2 ENDP
@@ -7985,16 +8004,13 @@ KB_INT_NOT_FLAG:
 KB_INT_IS_CAPS:
 	TEST	DL, MASK K1CL				; is CAPS LOCK on?
 	JZ	KB_INT_IS_CAPS_DONE
-IS_ALPHA:							; CF if AL is not [A-Za-z]
+IS_ALPHA:							; CF if AL is [A-Za-z]
 	PUSH	AX						; save original AL
 	OR	AL, 'a'-'A'					; lowercase it for comparison
-	CMP	AL, 'a'					; is less than 'a'?
-	JB	IS_ALPHA_DONE				; CF if not alpha
-	CMP	AL, 'z'+1					; is greater than 'z'?
-	CMC							; CF if not alpha
-IS_ALPHA_DONE:
+	SUB	AL, 'a'					; 'a'->0, 'z'->25 (AL < 26 if alpha)
+	CMP	AL, 'z'-'a'+1				; CF if alpha
 	POP	AX						; restore original AL
-	JC	KB_INT_IS_CAPS_DONE			; jump if not alpha
+	JNC	KB_INT_IS_CAPS_DONE			; jump if not alpha
 	XOR	AL, 'a'-'A'					; otherwise, toggle case
 
 KB_INT_IS_CAPS_DONE:
@@ -8162,6 +8178,7 @@ INT_KB_ALT_MAYBE_CTRL:
 CHECK_TOP_ROW_NUM:
 	CMP	AH, 0DH					; is above '=' scan code?
 	JA	CHECK_ALT_ON
+	MOV	_KB_ALT, CH					; top row or Esc, clear Alt+000 sum
 	CMP	AH, 02H
 	JB	CHECK_ALT_ON_F0				; jump if Esc
 	ADD	AH, 76H
@@ -8589,7 +8606,7 @@ _FD_CAL_ST		EQU	_FD_LAST_OP[FD_CAL_ST-FD_LAST_OP]	; FD_CAL_ST
 _FD_TRACK		EQU	_FD_LAST_OP[FD_TRACK-FD_LAST_OP]	; FD_TRACK
 _FD_MEDIA_ST	EQU	_FD_LAST_OP[FD_MEDIA_ST-FD_LAST_OP]	; FD_MEDIA_ST
 _FD_TIMER		EQU	_FD_LAST_OP[TIMER-FD_LAST_OP]		; TIMER
-_FDC_LAST_ST	EQU	([DI][FDC_LAST_ST-FD_LAST_OP])		; FDC_LAST_ST
+_FDC_LAST_ST	EQU	([DI][FDC_LAST_ST-FD_LAST_OP])	; FDC_LAST_ST
 
 		ORG 0EC59H
 			IF FDC_ENABLE EQ 1
@@ -9601,21 +9618,27 @@ INT_0E ENDP
 ;----------------------------------------------------------------------------;
 FDC_WAIT_INT PROC
 			ASSUME DS:_BDA
+			IF FDC_HLT_WAIT EQ 0
 	STI						; ensure interrupts are on
+			ENDIF
 	;PUSH	AX 					; call preserve regs (necessary?)
 	PUSH	CX
 	MOV	CX, 2 * (1000/55) + 1		; timeout ~2 sec (37 ticks)
 FDC_WAIT_INT_LOOP1:
 	MOV	AX, TIMER.LW			; AX = time ticks
 FDC_WAIT_INT_LOOP2:
+			IF FDC_HLT_WAIT GT 0
+	CLI						; no IRQ between WIF test and HLT
+			ENDIF
 	TEST	_FD_CAL_ST, MASK FWIF 		; check for WIF in FD_CAL_ST (3EH)
 	JNZ	FDC_WAIT_INT_OK			; if so, exit
 			IF FDC_HLT_WAIT GT 0
+	STI						; IRQ is taken after HLT starts
 	HLT						; wait for any INT
 			ELSE
 	NOP						; allow extra time for INTs
 			ENDIF
-	CMP	AX, TIMER.LW			; has timer tick changed?
+	CMP	AX, WORD PTR _FD_TIMER		; has timer tick changed?
 	JZ	FDC_WAIT_INT_LOOP2		; if not, wait for next INT
 	LOOP	FDC_WAIT_INT_LOOP1		; decrement tick counter and resume loop
 	OR	_FD_LAST_OP, FDC_ST_TIMEOUT 	; FDC result set time out, drive not ready
@@ -9624,6 +9647,9 @@ FDC_WAIT_INT_LOOP2:
 FDC_WAIT_INT_OK:
 	AND	_FD_CAL_ST, NOT MASK FWIF 	; clear working interrupt flag
 FDC_WAIT_INT_DONE:
+			IF FDC_HLT_WAIT GT 0
+	STI						; OK path arrives with IF=0
+			ENDIF
 	POP	CX
 	;POP	AX
 	RET
@@ -9676,42 +9702,6 @@ FDC_SEEK_TRACKS	DB	38, 2, 19, 0	; tracks (0 is end)
 FDC_RECAL_SEEK_TEST ENDP
 			ENDIF				; /POST_TEST_SEEK EQ 1
 		ENDIF					; /IF FDC_ENABLE EQ 1
-
-			IF KB_EXT EQ 1
-			IF EKB_INT_SR EQ 1
-;----------------------------------------------------------------------------;
-; Handle SysRq key [1/2] (partially relocated due to contiguous ROM space)
-;----------------------------------------------------------------------------;
-; The SysRq key calls INT 15h, AH=85h on both key down and key up. The value
-; of AL is passed as 0 for key down and 1 for key up to INT 15h.
-; https://stanislavs.org/helppc/int_15-85.html
-;----------------------------------------------------------------------------;
-; Input:
-;	AL: SysRq scan code - make: 54H, break: D4H
-;	DL/DH: Extended keyboard flags
-;
-; Clobbers: AX, DH
-;----------------------------------------------------------------------------;
-		ASSUME DS:_BDA
-EKB_INT_SYSRQ PROC
-	ROL	AL, 1					; make/break bit into low bit
-	XCHG	AL, DH				; save AL
-	JC	KB_SYSRQ_BREAK			; if break code, proceed
-	TEST	AL, MASK K2SQ			; SysRq already held?
-	JNZ	EKB_INT_SYSRQ_DONE		; if so, exit
-KB_SYSRQ_MAKE:					; K2SQ is 0
-	OR	AL, MASK K2SQ			; set SysRq flag
-	JMP	SHORT KB_SYSRQ_INT		; go time
-KB_SYSRQ_BREAK:					; K2SQ 0 or 1
-	AND	AL, NOT MASK K2SQ			; clear SysRq flag
-KB_SYSRQ_INT:
-	JMP	EKB_INT_SYSRQ_2			; continue to relocated code
-EKB_INT_SYSRQ_DONE:
-	POP	CX					; discard caller RET
-	JMP	EKB_INT_EXIT_POP_EOI		; send EOI and exit
-EKB_INT_SYSRQ ENDP
-			ENDIF
-			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; End of INT 13h CSM ORG
