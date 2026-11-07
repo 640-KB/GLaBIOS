@@ -245,6 +245,7 @@ DRAM_REFRESH	=	18		; DRAM refresh divisor 1.193 MHz/18 = 66,287.87 Hz
 RAM_PARITY		=	1		; Enable RAM parity checking
 RAM_TEST_LONG	=	1		; Long RAM test on cold boot
 RAM_TEST_NONE	=	0		; Don't test or clear RAM at all
+RAM_SEG_TEST	=	1		; test RAM A14-A19 for missing/stuck lines
 RAM_DIGITS		=	3		; Number of zero-padded digits for RAM (3 or 4)
 BASIC_ROM		=	1		; BASIC ROM support at 0F600h
 OPT_ROM_END		=	0FE00H	; Option ROM scan ending address (must be xx00)
@@ -6049,6 +6050,20 @@ BLOCK_LOOP:
 	MOV	ES, DX				; ES = next block to test
 	JCXZ	BLOCK_LOOP_DONE			; exit if reached MAX_RAM
 	DEC	CX
+
+			IF RAM_SEG_TEST EQ 1
+;----------------------------------------------------------------------------;
+; Test for missing/stuck lines on A14-A19 or aliasing caused by misconfigured
+; RAM cards.
+; Write that block's segment address and ensure data does not match to the
+; same absolute address at segment 0000. Ex: [40:3BFE] == physical [0:3FFE]
+;
+BLOCK_TEST	= KB < 16 > - 2
+	MOV	ES:[BLOCK_TEST], DX		; mark block with its segment addr
+	CMP	WORD PTR DS:[BLOCK_TEST][-_BDA_SEG], 0 ; should not match seg 0000
+	JNE	BLOCK_LOOP_DONE			; if so, address line stuck or aliased
+			ENDIF
+
 	CALL	MEM_ADDR_TEST			; address test on 16KB RAM block at ES
 	JZ	BLOCK_LOOP				; next block if test passed
 BLOCK_LOOP_DONE:
