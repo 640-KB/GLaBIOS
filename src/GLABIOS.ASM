@@ -1397,7 +1397,7 @@ GFLAGS RECORD	GTBD1:4,TURBO:1,V20:1,GTBD2:2
 ;       x |			- PMEM  	Memory Error
 ;        x|			- PFXX  	Reserved (do not use)
 ;         |xxxx		- TBD
-;         |    x		- PV20	V-series CPU detected on POST
+;         |    x		- PV20	V-series CPU detected on POST (must be bit 3)
 ;         |     xx	- GRND	Random number for tagline
 ;         |       x	- PFXY	Reserved (do not use)
 ; 84218421
@@ -2863,10 +2863,10 @@ POST_COL_END_NL	MACRO SAVE_REGS
 BEEP_ON MACRO 	TONE
 		IFNB	<TONE>
 	MOV	AX, TONE 				; custom tone
-		ELSE
-	MOV	AX, BEEP_DEFAULT
-		ENDIF
 	CALL	BEEP_ON_P
+		ELSE
+	CALL	BEEP_ON_DEF				; default tone
+		ENDIF
 		ENDM
 
 ;----------------------------------------------------------------------------;
@@ -4055,7 +4055,7 @@ INIT_EXP_CHASSIS_DONE:
 ; - Read/Write Error: 1 short, 3 long beeps
 ; - Parity Error: 1 short, 4 long beeps
 ;
-; Input: CX = 0 from step 13D
+; Input: CX = 0 from step 13D, BH=0 from PORT_TEST/CPU test
 ; Output: DX = 0
 ;----------------------------------------------------------------------------;
 _B_WARM_FLAG	EQU	[SI]			; index addressing for smaller code
@@ -4070,10 +4070,9 @@ BASE_RAM_TEST:
 	MOV	SI, OFFSET WARM_FLAG_ABS	; SI = warm boot flag offset
 	MOV	DX, _B_WARM_FLAG			; save warm boot flag
 			IF EKB_EXT_CHK EQ 1
-	MOV	BH, _B_EKB_FLAGS1			; save extended KB flag
-	CMP	BH, MASK KEEN			; is a valid KB flag byte for ext?
-	JE	EKB_EXT_CHK_1			; if so, continue
-	XOR	BH, BH				; otherwise clear flag
+	CMP	_B_EKB_FLAGS1, MASK KEEN	; is a valid KB flag byte for ext?
+	JNE	EKB_EXT_CHK_1			; if not, leave EKB flag (BH) clear
+	MOV	BH, MASK KEEN			; otherwise set EKB flag
 EKB_EXT_CHK_1:
 			ENDIF
 	CALL_NS  MEM_CHECK			; clear memory and parity bits
@@ -4322,18 +4321,15 @@ INIT_ROM_BASIC_DONE:
 ;----------------------------------------------------------------------------;
 CPU_IS_V20:
 	MOV	AX, DBW <1,1>			; Attempt to pack bytes into nibbles
-	AAD_I	10H					; result is 11 if V20, 11H if x86
-	CMP	AL, 11				; ZF = 1 if V20, ZF = 0 if 8088
-	JNE	CPU_TYPE_8088			; jump if not V20
-	POST_FLAG_SET PV20			; set V20 flag
+	AAD_I	10H					; result is 11 (1011b) if V20,
+							;  11H (10001b) if x86, AH = 0
+	AND	AL, MASK PV20			; AX = 1000b (PV20)/NZ if V20,
+							;  ZF = 1 if x86
 			IF CPU_TYPE	EQ CPU_V20
-	JMP	SHORT CPU_TYPE_DONE		; continue booting
-CPU_TYPE_8088:
 	MOV	BL, BEEP_SL <4,1>			; Build is V20 but not detected
-	JMP	SHORT HALT_BEEP_2			;  beep 4 short, 1 long
-			ELSE
-CPU_TYPE_8088:
+	JZ	HALT_BEEP_2				;  beep 4 short, 1 long
 			ENDIF
+	OR	BP, AX				; set V20 flag (PV20) if detected
 CPU_TYPE_DONE:
 
 ;----------------------------------------------------------------------------;
@@ -6453,6 +6449,10 @@ MEEPMEEP_Z ENDP
 ; Clobbers AX, BX
 ; Cannot use stack since this could be called before it is working.
 ;----------------------------------------------------------------------------;
+BEEP_ON_DEF PROC
+	MOV	AX, BEEP_DEFAULT			; default tone, fall through
+BEEP_ON_DEF ENDP
+
 BEEP_ON_P PROC
 	XCHG	AX, BX				; save tone to BX
 	MOV	AL, PIT_CW <2, 11B, 3>		; Select Timer 2, LE, Mode 3 (square)
@@ -6697,22 +6697,6 @@ KB_PUT_BUFFER_DONE:
 	POP	SI
 	RET
 KB_PUT_BUFFER ENDP
-
-			IF KB_EXT_RELOCATE EQ 0
-;----------------------------------------------------------------------------;
-; Extended Ctrl + scan code replacements.
-; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
-;
-EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
-	DB	48H					; x [6] Up Arrow / 8
-	DB	4AH					;   [5] Keypad -
-	DB	50H					; x [4] Down Arrow / 2
-	DB	4CH					;   [3] Keypad 5
-	DB	52H					; x [2] Ins / 0
-	DB	4EH					;   [1] Keypad +
-	DB	53H					; x [0] Del
-L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
-			ENDIF
 
 			IF EKB_INT_SR EQ 1
 ;----------------------------------------------------------------------------;
@@ -9721,6 +9705,37 @@ FDC_RECAL_SEEK_TEST ENDP
 ;----------------------------------------------------------------------------;
 ; End of INT 13h CSM ORG
 ;
+			IF KB_EXT EQ 1
+			IF KB_EXT_RELOCATE EQ 0
+;----------------------------------------------------------------------------;
+; Extended Ctrl + scan code replacements.
+; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
+;
+EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
+	DB	48H					; x [6] Up Arrow / 8
+	DB	4AH					;   [5] Keypad -
+	DB	50H					; x [4] Down Arrow / 2
+	DB	4CH					;   [3] Keypad 5
+	DB	52H					; x [2] Ins / 0
+	DB	4EH					;   [1] Keypad +
+	DB	53H					; x [0] Del
+L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
+
+;----------------------------------------------------------------------------;
+; Scan code replacements for EKB_CTRL_SCAN_TBL
+; Table is aligned so that even offsets are E0
+;
+EKB_CTRL_SCAN_TBL_REP LABEL BYTE
+	DB	8DH					; x [6] Up Arrow / 8
+	DB	8EH					;   [5] Keypad -
+	DB	91H					; x [4] Down Arrow / 2
+	DB	8FH					;   [3] Keypad 5
+	DB	92H					; x [2] Ins / 0
+	DB	90H					;   [1] Keypad +
+	DB	93H					; x [0] Del
+L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
+			ENDIF
+			ENDIF
 INT_13_END:						; start offset for KB relocate
 INT_13_SZ	EQU	$-INT_13
 
@@ -11178,8 +11193,8 @@ INT_10_9A_MODE_GFX PROC
 ; If extended ASCII, use custom table revectored at 1Fh
 ;
 	MOV	SI, OFFSET GFX_CHARSET	; default to lower set using BIOS table
-	MOV	DX, CS			;  located in CS
-	MOV	DS, DX			; DS = CS
+	PUSH	CS				;  located in CS
+	POP	DS				; DS = CS
 	TEST	AL, AL			; is extended (AL > 127)?
 	JNS	INT_10_9A_GFX_2		; Jump if not
 	AND	AL, 01111111b		; AL = low 7 bits of CP
@@ -11252,14 +11267,11 @@ INT_10_9A_GFX_LOW_BYTE:
 ;
 	PUSH	BX
 	PUSH	CX				; save bitmap counter
-	XOR	BX, BX			; clear output
 	MOV	CL, 8				; loop 8 bits of input char
 INT_10_9A_GFX_LOW_PDEP:
-	SHL	AL, 1				; CF = source pixel bit
-	LAHF					; save CF
-	RCL	BX, 1				; shift CF into next bit
-	SAHF					; restore CF
-	RCL	BX, 1				; shift CF into next bit again
+	SHR	AL, 1				; CF = source pixel bit
+	RCR	BX, 1				; shift CF into BX high bit
+	SAR	BX, 1				; duplicate it (2 bpp)
 	LOOP	INT_10_9A_GFX_LOW_PDEP
 	XCHG	AX, BX			; AX = result
 	XCHG	AL, AH			; convert endian
@@ -12363,9 +12375,10 @@ KB_BUF_NEXT ENDP
 KB_WAIT_READ_KEY ENDP
 
 ;----------------------------------------------------------------------------;
-; Scan code replacements for EKB_CTRL_SCAN_TBL
+; Scan code replacements for EKB_CTRL_SCAN_TBL (relocated)
 ; Table is aligned so that even offsets are E0
 ;
+			IF KB_EXT_RELOCATE NE 0
 EKB_CTRL_SCAN_TBL_REP LABEL BYTE
 	DB	8DH					; x [6] Up Arrow / 8
 	DB	8EH					;   [5] Keypad -
@@ -12375,6 +12388,7 @@ EKB_CTRL_SCAN_TBL_REP LABEL BYTE
 	DB	90H					;   [1] Keypad +
 	DB	93H					; x [0] Del
 L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
+			ENDIF
 
 EKB_INT_16_1 ENDP
 			ENDIF				; /IF KB_EXT EQ 1
@@ -13994,7 +14008,7 @@ EKB_INT_15_4F ENDP
 
 			IF KB_EXT_RELOCATE NE 0
 ;----------------------------------------------------------------------------;
-; Extended Ctrl + scan code replacements.
+; Extended Ctrl + scan code replacements (relocated)
 ; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
 ;
 EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
