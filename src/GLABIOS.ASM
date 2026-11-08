@@ -7849,9 +7849,11 @@ KB_INT_PUT_BUFFER_2:					; fit short jumps above
 	JMP	KB_INT_IS_PAUSE				; Check for pause, put buffer
 
 KB_INT_CHECK_FN_KEY_DONE:				; not a function key
+	TEST	DL, MASK K1AL				; is ALT held?
+	JNZ	KB_INT_CHAR					; if so, no Break/Pause/keypad nums
 
 ;----------------------------------------------------------------------------;
-; 2. Handle "early" Ctrl such as Ctrl-Break and Ctrl-NumLock
+; 2. Handle "early" Ctrl such as Ctrl-Break and Ctrl-NumLock (no ALT)
 ;
 	TEST	DL, MASK K1CT				; is Ctrl held?
 	JZ	KB_INT_IS_NUM				; if not, skip to IS_NUM
@@ -7887,8 +7889,6 @@ INT_KB_CHECK_CTRL_NUM:
 ;	1	1	0	52h	5200 8080
 ;
 KB_INT_IS_NUM:
-	TEST	DL, MASK K1AL				; is ALT held?
-	JNZ	KB_INT_CHAR					; if so, do nothing
 	TEST	DL, MASK K1NL				; is NUM LOCK on?
 	JZ	KB_INT_CHAR					; if not, do nothing
 	CMP	AL, EKB_DELETE				; is higher than Del key?
@@ -8360,6 +8360,8 @@ INT_KB_ICNS_BREAK:
 	AND	_KB_FLAGS2, AL
 	JMP	SHORT	INT_KB_DONE_3
 INT_KB_ICNS_MAKE:
+	TEST	DL, MASK K1CT				; is Ctrl held?
+	JNZ	INT_KB_DONE_3				; if so, ignore Ins, Caps, Num, Scrl make
 			IF KB_ICNS_REP_CHK EQ 1
 	TEST	DH, AL					; key already held?
 	JNZ	INT_KB_DONE_3				; if so, do not repeat set
@@ -8373,9 +8375,8 @@ INT_KB_ICNS_MAKE:
 ;
 INT_KB_FLAG_TOGGLE:
 	XOR	_KB_FLAGS1, AL				; toggle flag
-	TEST	AL, MASK K1IN				; is insert key?
-	MOV	AL, 0
-	JNZ	INT_KB_PUT_BUFFER_2			; pass through as a key if so
+	SHL	AL, 1						; CF = insert key (K1IN), AL = 0
+	JC	INT_KB_PUT_BUFFER_2			; pass through as a key if so
 	JMP	INT_KB_DONE_3
 
 ;----------------------------------------------------------------------------;
