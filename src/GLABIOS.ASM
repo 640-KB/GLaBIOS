@@ -589,7 +589,7 @@ POST_TEST_PIC_INT	=	0			;  integrated in Gate Array A1
 ; Configuration for Book 8088
 ;
 	IF ARCH_TYPE EQ ARCH_BOOK88
-CGA_SNOW_REMOVE	=	1			; enable snow removal
+CGA_SNOW_REMOVE	=	0			; disable snow removal
 DRAM_REFRESH	=	0			; disable refresh (no DRAM)
 RAM_PARITY		=	0			; disable memory parity/IO check
 FDC_ENABLE		=	0			; disable all INT 13h floppy support
@@ -795,11 +795,6 @@ POST_TEST_SEEK	=	0			; remove test seek code if no floppy
 	IF DRAM_REFRESH NE 18			; if not standard DRAM refresh divisor
 POST_TEST_DMA_TC0	=	0			; disable DMA TC0 test
 	ENDIF
-
-;----------------------------------------------------------------------------;
-; If there is cold boot code needed for certain chipsets
-;
-EARLY_INIT = (INIT_V40 EQ 1 OR INIT_AT_KBC EQ 1) OR (ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST)
 
 ;----------------------------------------------------------------------------;
 ; Secret Menu
@@ -2353,7 +2348,7 @@ V40_INIT_EHB	STRUC
 			ENDIF
 	DB	00000000B		; FFF6: WCY2 - Number of wait cycles for DMA and refresh
 	DB	LOW V40_WCR2	;	00 seems safe for SRAM since no refresh happens
-			IF NOT PPI_B_BOOT AND MASK PBTB 	; Boot to Turbo/0-WS speed?
+			IF BOOT_SPEED EQ BOOT_TURBO		; Boot to Turbo/0-WS speed?
 	DB	V40_WCY1<0,0,0,0>	;	WCY1 - All Zero wait state
 			ELSE
 	DB	V40_WCY1<3,3,3,3>	;	WCY1 - 3 W/S everywhere
@@ -3164,15 +3159,10 @@ JNWB		MACRO	LBL
 ;----------------------------------------------------------------------------;
 CGA_WAIT_SYNC	MACRO
 		LOCAL	WAIT_NO_HSYNC, WAIT_BLANK, IN_VSYNC
-			IF CGA_SNOW_REMOVE EQ 1
-	CLI						; [2] disable interrupts
-			ENDIF
 WAIT_NO_HSYNC:
-			IF CGA_SNOW_REMOVE GT 1
 	STI						; [2] enable interrupts
 	NOP						; [3] handle pending interrupts
 	CLI						; [2] disable interrupts
-			ENDIF
 	IN	AL, DX				; [12] read CGA status register
 			IF CGA_SNOW_REMOVE GT 1
 	TEST	AL, MASK VSVS			; [5] in vertical?
@@ -3511,6 +3501,11 @@ COPYRIGHT	DB	CR, LF
 BIOS_TOP 	ENDP
 
 ;----------------------------------------------------------------------------;
+; If there is cold boot code needed for certain chipsets
+;
+EARLY_INIT = (INIT_V40 EQ 1 OR INIT_AT_KBC EQ 1) OR (ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST)
+
+;----------------------------------------------------------------------------;
 ; Pad remainder of BIOS_TOP with NOP so code variable lengths of code will
 ; fall through to BOOT PROC.
 ;
@@ -3577,24 +3572,63 @@ BYTES_HERE	BOOT
 		ORG	0E05BH
 BOOT	PROC	NEAR
 
+;----------------------------------------------------------------------------;
+; Handle optional cold power-on setup for some systems
+;----------------------------------------------------------------------------;
+COLD_INIT PROC
+
 			IF INIT_V40 EQ 1 OR INIT_AT_KBC EQ 1
 ;----------------------------------------------------------------------------;
 ; Cold boot chipset setup for V40 and AT KBC
 ;
 	CLI
-	JMP	COLD_INIT
-COLD_INIT_DONE:
+			IF INIT_V40 EQ 1
+;----------------------------------------------------------------------------;
+; V40 Compatibility Register Setup
+;----------------------------------------------------------------------------;
+; Contributed by @Hak Foo
+;----------------------------------------------------------------------------;
+SETUP_V40 PROC
+	CLD					; direction forward
+	MOV	CX, (SIZE V40_REG) / 2	; counter = size of V40_REG (in WORDs)
+	MOV	SI, OFFSET V40_REG	; V40 register data for EHB
+V40_REG_LOOP:
+	LODS	WORD PTR CS:[SI]		; AH = low byte of reg, AL = reg value
+	CWD					; high byte of DX is always FF
+	MOV	DL, AH			; DX = next register
+	OUT	DX, AL			; write to register
+	LOOP	V40_REG_LOOP
+SETUP_V40 ENDP
+			ENDIF
+
+			IF INIT_AT_KBC EQ 1
+;----------------------------------------------------------------------------;
+; AT / 8042 Keyboard reset
+;
+SETUP_AT_KBC PROC
+	MOV	AL, 0AAH			; Test Controller
+	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
+	IO_DELAY_LONG
+	IN	AL, ATKB_IO			; Read Data Port and discard (60h)
+	MOV	AL, 01100000B		; Write Command Byte to Keyboard Controller
+	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
+	INC	AX				; PC Mode, Enable Interrupt (01100001b)
+	OUT	ATKB_IO, AL			; OUT Data Port (60h)
+SETUP_AT_KBC ENDP
+			ENDIF
 			ENDIF
 
 			IF ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST
 ;----------------------------------------------------------------------------;
-; Cold boot chipset setup for D-11
+; Cold boot chipset setup for D-11/Nest N3
 ;
 	CLI
 	IN	AL, N3_CTRL
 	OR	AL, MASK D11SX OR MASK D11B
 	OUT	N3_CTRL, AL
 			ENDIF
+
+COLD_INIT ENDP
 
 WARM_INIT:
 ;----------------------------------------------------------------------------;
@@ -4810,9 +4844,11 @@ MED_TO_LO:
 ;----------------------------------------------------------------------------;
 ; Standard PPI B Turbo switch
 ;
+					IF NOT (ARCH_TYPE EQ ARCH_EHB AND INIT_V40 EQ 1)
 	;IN	AL, PPI_B				; read PPI (already read)
 	XOR	AL, MASK PBTB			; flip turbo bit
 	OUT	PPI_B, AL
+					ENDIF
 				ENDIF			; /IF ARCH_TYPE EQ ARCH_FE2010
 
 				IF ARCH_TYPE EQ ARCH_UM82
@@ -5067,49 +5103,6 @@ V40_REG	V40_INIT_EHB <>		; data byte, low byte of register port
 			ENDIF
 			ENDIF
 
-COLD_INIT PROC
-
-			IF INIT_V40 EQ 1
-;----------------------------------------------------------------------------;
-; V40 Compatibility Register Setup
-;----------------------------------------------------------------------------;
-; Contributed by @Hak Foo
-;----------------------------------------------------------------------------;
-SETUP_V40 PROC
-	CLD					; direction forward
-	MOV	CX, (SIZE V40_REG) / 2	; counter = size of V40_REG (in WORDs)
-	MOV	SI, OFFSET V40_REG	; register data
-V40_REG_LOOP:
-	LODS	WORD PTR CS:[SI]		; AH = low byte of reg, AL = reg value
-	CWD					; high byte of DX is always FF
-	MOV	DL, AH			; DX = next register
-	OUT	DX, AL			; write to register
-	LOOP	V40_REG_LOOP
-SETUP_V40 ENDP
-			ENDIF
-
-			IF INIT_AT_KBC EQ 1
-;----------------------------------------------------------------------------;
-; AT / 8042 Keyboard reset
-;
-SETUP_AT_KBC PROC
-	MOV	AL, 0AAH			; Test Controller
-	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
-	IO_DELAY_LONG
-	IN	AL, ATKB_IO			; Read Data Port and discard (60h)
-	MOV	AL, 01100000B		; Write Command Byte to Keyboard Controller
-	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
-	INC	AX				; PC Mode, Enable Interrupt (01100001b)
-	OUT	ATKB_IO, AL			; OUT Data Port (60h)
-SETUP_AT_KBC ENDP
-			ENDIF
-
-;----------------------------------------------------------------------------;
-; Done with COLD_INIT - continue POST
-;
-	JMP	COLD_INIT_DONE		; continue POST
-
-COLD_INIT ENDP
 			ENDIF
 
 			IF FD_AUTO_DETECT EQ 1
