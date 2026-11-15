@@ -10323,7 +10323,10 @@ INT_10_0_COLOR_BYTE:
 			ELSE
 	POPX	SI, CX, BP, DX, BX
 			ENDIF
-INT_10_RET:
+			IF LIGHT_PEN EQ 0
+INT_10_4:
+	MOV	AH, 0					; AH = 0 light pen not triggered
+			ENDIF
 	RET
 INT_10_0 ENDP
 
@@ -13512,8 +13515,6 @@ INT_10_4_GFX:
 	SHR	AH, CL			; DH = row (DH) / 4
 	JMP	SHORT INT_10_4_DONE	; clear latch and return with AH=1
 INT_10_4 ENDP
-		ELSE
-INT_10_4	EQU	INT_10_RET		; placeholder if not enabled
 		ENDIF				; /IF LIGHT_PEN
 
 ;----------------------------------------------------------------------------;
