@@ -437,19 +437,14 @@ TURBO_SWITCH	=	1			; boot under hardware Turbo control
 TD_WS_SETUP		=	0			; set 0 WS register on boot (+9 bytes)
 TD_UPMEM		=	1			; clear and display upper memory bank
 ;UNSAFE_REFRESH	=	1			; not always stable on ST-12
+DETECT_GAM		=	0			; disable (not enough ROM space)
 		IF TD_UPMEM EQ 1
 RAM_DIGITS		=	4			; display RAM as four digits
-;POST_TEST_PIC_REG	=	0			; PIC reg tests (+8 bytes)
 		ENDIF
 		IF KB_EXT EQ 1
 ;ROM_SIZE		EQU	9			; optionally extend ROM size to 9K
 ;FDC_ENABLE		=	0			; OR remove FDC to enable EXT_KB
 							;  if using GLaDISK for floppy
-DETECT_GAM		=	0			; disable if extended ROM size
-POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
-		IF CPU_TYPE EQ CPU_8088
-POST_TEST_PIC_INT	=	1			; PIC interrupt test fits on 8088
-		ENDIF
 		ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_NEST
@@ -459,9 +454,8 @@ POST_TEST_PIC_INT	=	1			; PIC interrupt test fits on 8088
 TD_WS_SETUP		=	1			; set wait state register on boot
 UNSAFE_REFRESH	=	1			; go big or go home
 N3_UMA		=	1			; enable UMA bank (E000) on boot
-POST_TEST_PIC_REG	=	1			; PIC reg test (+8 bytes)
-POST_TEST_PIC_INT	=	0			; PIC interrupt test (+27 bytes)
 IPL_SW_FDC		=	0			; match Nest user manual IPL switch
+DETECT_GAM		=	0			; disable (not enough ROM space)
 	ENDIF						; /IF ARCH_SUB_TYPE EQ ARCH_NEST
 	ENDIF						; /IF ARCH_TYPE EQ ARCH_TD3300
 
@@ -4491,7 +4485,7 @@ SETTINGS_FE2010:
 ;----------------------------------------------------------------------------;
 ; System has no DIP switches - use default and specified settings
 ;
-	MOV	AL, LOW EQFLAGS <,,,,,SW1_FLP,SW1_VID>	; use preconfigured values
+	MOV	AL, LOW EQFLAGS <,,,,,SW1_FLP,SW1_VID,,1> ; preconfigured, detect FPU
 
 		ELSE
 			IF ARCH_TYPE EQ ARCH_CPQ
@@ -4721,13 +4715,14 @@ HELLO_WORLD:
 ; CRTC timings drive the VDU without any video mode change, screen clear, etc.
 ;
 ; Input: AH = scan code, DS = BDA
-; Output: ZF if handled (AX, BX, CX, DX clobbered), NZ if not (all preserved)
+; Output: ZF if handled (AX, CX, DX clobbered), NZ if not
+; Clobbers: BX
 ;----------------------------------------------------------------------------;
 CPQ_VID_KEY PROC
-	MOV	SI, OFFSET INT_1D_40 + V_TL	; CGA R4-R11 (same as 40x25)
+	MOV	BX, OFFSET INT_1D_40 + V_TL	; CGA R4-R11 (same as 40x25)
 	CMP	AH, 33H				; Ctrl+Alt+, ?
 	JE	CPQ_VID_SET
-	MOV	SI, OFFSET INT_1D_80 + V_TL	; "MDA-like" R4-R11 (boot default)
+	MOV	BX, OFFSET INT_1D_80 + V_TL	; "MDA-like" R4-R11 (boot default)
 	CMP	AH, 34H				; Ctrl+Alt+. ?
 	JNE	CPQ_VID_RET				; NZ if not a Compaq key
 CPQ_VID_SET:
@@ -4735,10 +4730,10 @@ CPQ_VID_SET:
 	MOV	AL, V_TL				; start at R4 (R0-R3 same in both)
 	MOV	CL, 8					; R4-R11 (CH = 0)
 CPQ_VID_LOOP:
-	MOV	AH, CS:[SI]				; AH = register value
+	MOV	AH, CS:[BX]				; AH = register value
 	OUT	DX, AX				; write to index AL
 	INC	AX					; next register
-	INC	SI
+	INC	BX
 	LOOP	CPQ_VID_LOOP
 	CMP	AL, AL				; ZF = handled
 CPQ_VID_RET:
@@ -5019,6 +5014,7 @@ TD_DONE_ZERO_ALL_RAM:
 ; Only clear RAM if DIP switches set for 1 MB
 ;
 TD3300_MEM_CLEAR_HI:
+	MOV	MEM_SZ_KB, BX			; save good low RAM size (KB) to BDA
 	XCHG	AX, SI				; save AX
 	CMP_EFLAG  MBRAM, 11B			; ZF if DIP set for 1MB
 	CBW						; AH = 0 (clear SI sign bit)
@@ -6113,15 +6109,6 @@ BLOCK_LOOP_DONE:
 	CALL	FE2010_SETUP_MEM			; set up FE2010 configuration
 			ENDIF
 
-			IF CPU_TYPE	EQ CPU_V20
-	SHR	DX, 6					; V20: shift right 6 times to get K
-			ELSE
-	MOV	CL, 6					; 8088: shift right 6 times to get K
-	SHR	DX, CL
-			ENDIF
-	MOV	MEM_SZ_KB, DX 			; save to BDA
-	MOV	DX, ES				; DX = highest RAM segment detected
-
 ;----------------------------------------------------------------------------;
 ; Display RAM row
 ;
@@ -6188,15 +6175,28 @@ ZERO_ALL_START:
 			ENDIF				; END RAM_TEST_NONE EQ 1
 	JMP	SHORT ZERO_ALL_RAM
 DONE_ZERO_ALL_RAM:
+			IFDEF TD_UPMEM
+				IF TD_UPMEM NE 1
+	MOV	MEM_SZ_KB, BX			; save good RAM size (KB) to BDA
+				ENDIF
+			ELSE
+	MOV	MEM_SZ_KB, BX			; save good RAM size (KB) to BDA
+			ENDIF
 
 			IF ARCH_TYPE EQ ARCH_TD3300
-			IF TD_UPMEM EQ 1
+				IF TD_UPMEM EQ 1
+				IF ARCH_SUB_TYPE EQ ARCH_NEST
+	CMP	SI, 0AH				; low RAM done (first pass)?
+	JNE	TD_NEST_MEM_NEXT			; jump if not
+	MOV	MEM_SZ_KB, BX			; save good low RAM size (KB) to BDA
+TD_NEST_MEM_NEXT:
+				ENDIF
 ;----------------------------------------------------------------------------;
 ; TD3300A: Check and clear upper memory bank
 ;----------------------------------------------------------------------------;
 	JMP	TD3300_MEM_CLEAR			; handle bank clearing
 TD_MEM_CLEAR_DONE:
-			IF ARCH_SUB_TYPE EQ ARCH_NEST
+				IF ARCH_SUB_TYPE EQ ARCH_NEST
 ;----------------------------------------------------------------------------;
 ; Restore N3/D-11 bank and control register
 ;
@@ -6204,8 +6204,8 @@ TD_MEM_CLEAR_DONE:
 	OUT	N3_MEM, AL				; write to bank register
 	POP	AX					; get saved register
 	OUT	N3_CTRL, AL				; reset
-			ENDIF				; ARCH_SUB_TYPE EQ ARCH_NEST
-			ENDIF				; TD_UPMEM EQ 1
+				ENDIF			; /ARCH_SUB_TYPE EQ ARCH_NEST
+				ENDIF			; /TD_UPMEM EQ 1
 			ENDIF				; ARCH_TYPE EQ ARCH_TD3300
 
 ;----------------------------------------------------------------------------;
@@ -6237,6 +6237,7 @@ DETECT_MEMORY_ERR:
 			IF ARCH_TYPE EQ ARCH_TD3300
 	PUSH	SI					; preserve SI for TD3300_MEM_CLEAR
 			ENDIF
+	PUSH	BX					; save good RAM size (KB)
 	POST_FLAG_SET  PMEM			; set POST Memory error flag
 	CALL	CRLF					; start on new line
 	POST_COL_1	POST_ERR_ERR, RED
@@ -6258,6 +6259,7 @@ DETECT_MEMORY_ERR_3:
 	XCHG	AX, DI				; AX = failed bit pattern or segment
 	CALL	WORD_HEX
 	POST_COL_END
+	POP	BX					; BX = good RAM size (KB)
 			IF ARCH_TYPE EQ ARCH_TD3300
 	POP	SI
 			ENDIF
@@ -11765,8 +11767,14 @@ INT_10_GET_CUR_ADDR PROC
 	MOV	ES, VID_MEM_SEG		; ES = video RAM segment
 	CBW					; AX = page number
 	XCHG	AX, DI			; DI = page number
+			IF INT_10_EXP_SCROLL EQ 1
+	MOV	AL, BYTE PTR VID_BUF_SZ[1]	; AL = VID_BUF_SZ (high byte)
+	MUL	BH				;  (low always 00)
+	XCHG	AL, AH			; AX = page size * page (base offset)
+			ELSE
 	MOV	AX, VID_BUF_SZ		; AX = VID_BUF_SZ
 	MUL	DI				; AX = page size * page (base offset)
+			ENDIF
 	SHL	DI, 1				; word align index
 	MOV	DX, VID_CURS_POS[DI]	; DX = cursor position on page
 	XCHG	AX, DI			; DI = page base offset
