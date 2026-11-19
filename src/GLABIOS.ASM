@@ -5599,6 +5599,8 @@ FDC_POST PROC
 ;----------------------------------------------------------------------------;
 ; Test FDC drives - seek on cold boot, recal on warm boot
 ;
+	CWD						; reset DL = start at drive 0 (if
+							;  you don't trust hard drive ROMs)
 	XCHG	AX, CX				; CX = number of floppy drives
 FDC_POST_TESTS_DRV:
 	MOV	DI, OFFSET FD_LAST_OP		; DI = FD_LAST_OP to use INT 13h PROCs
@@ -7375,7 +7377,9 @@ BYTES_HERE	INT_16
 		ORG 0E82EH
 INT_16 PROC
 		ASSUME DS:_BDA
-	STI					; necessary?
+			IF KB_HLT_WAIT EQ 1
+	STI					; if IF=0, each wait loop does its own STI
+			ENDIF
 	CLD
 	PUSH	DS
 	PUSH	SI
@@ -7432,9 +7436,8 @@ INT_16_1 PROC
 INT_16_1_KEY:
 	TEST	SP, SP			; set ZF = 0
 INT_16_1_EXIT:
-		IF KB_HLT_WAIT EQ 1
 	STI					; re-enable interrupts (KB_KEY_STATUS
-		ENDIF				;  returns with IF=0 if empty)
+						;  returns with IF=0)
 	POP	SI
 	POP	DS
 	IRET_F				; IRET with current flags
@@ -12359,7 +12362,7 @@ KB_READ_SCAN ENDP
 ;	ZF = 0 if a key pressed (even Ctrl-Break)
 ;	AH = scan code
 ;	AL = ASCII character or zero if special function key
-;	IF = 0 if buffer is empty and KB_HLT_WAIT
+;	IF = 0 (caller must STI or IRET)
 ;----------------------------------------------------------------------------;
 ;	KB_BUF_HD (1Ah) = "head" next character stored in keyboard buffer
 ;	KB_BUF_TL (1Ch) = "tail" next spot available in keyboard buffer
@@ -12379,9 +12382,8 @@ KB_KEY_STATUS PROC
 	XCHG	AX, SI 			; SI = head
 	LODSW 				; AX = buffer[head], SI = next
 KB_KEY_STATUS_DONE:
-	STI					; re-enable interrupts
 KB_KEY_STATUS_RET:
-	RET
+	RET					; IF=0 until "head" is updated
 KB_KEY_STATUS ENDP
 
 ;----------------------------------------------------------------------------;
