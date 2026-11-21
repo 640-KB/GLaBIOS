@@ -297,6 +297,9 @@ INT_10_SCR_REG	=	1		; Preserve CX and DX on INT 10h scroll
 INT_10_SCR_COLCHK	=	0		; check col bounds on INT 10h scroll
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
+ROM_SCAN_IMR	=	1		; IMR after each option ROM init: 0=leave
+						;  as is, 1=restore the saved IMR,
+						;  2=AND with the saved IMR (merge them)
 FEATURE_BYTES	=	1		; include build options in build binary
 EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
@@ -437,7 +440,7 @@ TURBO_SWITCH	=	1			; boot under hardware Turbo control
 TD_WS_SETUP		=	0			; set 0 WS register on boot (+9 bytes)
 TD_UPMEM		=	1			; clear and display upper memory bank
 ;UNSAFE_REFRESH	=	1			; not always stable on ST-12
-DETECT_GAM		=	0			; disable (not enough ROM space)
+;DETECT_GAM		=	0			; disable (not enough ROM space)
 		IF TD_UPMEM EQ 1
 RAM_DIGITS		=	4			; display RAM as four digits
 		ENDIF
@@ -5914,7 +5917,7 @@ CHECK_ROM:
 	MOV	DS, AX 				; DS = starting segment
 	XCHG	AX, BX				; BX = current DS segment
 			IF CPU_TYPE	EQ CPU_V20
-	PUSH	KBP < 2 >				; save next 2K segment boundary len
+	PUSH	(KBP < 2 >)				; save next 2K segment boundary len
 			ELSE
 	MOV	AX, KBP < 2 >			; next 2K segment boundary length
 	PUSH	AX					; save for use if no ROM found
@@ -5958,19 +5961,32 @@ FOUND_ROM:
 ; Note: ROM init's can clobber any or all registers so important to save
 ; any that are used here between calls.
 ;
+			IF ROM_SCAN_IMR NE 0
 	IN	AL, INT_IMR 			; get current OCW1/IMR register
 	PUSH	AX					; save IMR
+			ENDIF
 	PUSH	DI					; save ROM scan ending segment
 	PUSH	DS					; ROM init segment
 	PUSH	SI					; ROM init offset (always 03H)
 	MOV	BP, SP				; SS:BP = FAR pointer to ROM init
 	CALL	DWORD PTR [BP]			; FAR CALL to option ROM init
 	CLI						; ensure interrupts are still disabled
+			IF ROM_SCAN_IMR EQ 2
+	IN	AL, INT_IMR				; AL = IMR after ROM init
+			ENDIF
 	POP	BX					; rebalance stack
 	POP	BX					; restore current DS segment
 	POP	DI					; restore ROM scan ending segment
+			IF ROM_SCAN_IMR EQ 2
+	POP	CX					; CL = IMR before ROM init
+	AND	AL, CL				; merge IMR before and after ROM
+	OUT	INT_IMR, AL				; set IMR
+			ELSE
+			IF ROM_SCAN_IMR EQ 1
 	POP	AX					; restore IMR
 	OUT	INT_IMR, AL				; reset IMR
+			ENDIF
+			ENDIF
 	CLD						; ensure direction flag forward
 NEXT_ROM:
 	POP	AX					; restore next boundary size
@@ -8653,7 +8669,7 @@ _FD_MOTOR_CT	EQU	_FD_LAST_OP[FD_MOTOR_CT-FD_LAST_OP]	; FD_MOTOR_CT
 _FD_CAL_ST		EQU	_FD_LAST_OP[FD_CAL_ST-FD_LAST_OP]	; FD_CAL_ST
 _FD_TRACK		EQU	_FD_LAST_OP[FD_TRACK-FD_LAST_OP]	; FD_TRACK
 _FD_MEDIA_ST	EQU	_FD_LAST_OP[FD_MEDIA_ST-FD_LAST_OP]	; FD_MEDIA_ST
-_FD_TIMER		EQU	_FD_LAST_OP[TIMER-FD_LAST_OP]		; TIMER
+_FD_TIMER		EQU	([DI][TIMER-FD_LAST_OP])		; TIMER
 _FDC_LAST_ST	EQU	([DI][FDC_LAST_ST-FD_LAST_OP])	; FDC_LAST_ST
 
 		ORG 0EC59H
