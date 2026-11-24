@@ -2893,8 +2893,8 @@ POST_CODE	MACRO	CODE
 ; overruns NEXT_LBL, and defines LBL so space can be viewed. Values displayed
 ; in generated listing.
 ;
-; WTF: why can't MASM %OUT display the value of NEXT_LBL-$?
-; WTF2: how to fix for MASM 6.1?
+; If BH_WARN defined, only a warning will be emitted and the build will 
+; continue.
 ;
 ;FILL_BYTE	EQU	0FFH		; Fill with byte (only works on MASM 5.x)
 
@@ -2904,10 +2904,26 @@ BYTES_HERE	MACRO	NEXT_LBL
 
 BYTES_HERE_&NEXT_LBL = NEXT_LBL-$
 
+;;----------------------------------------------------------------------------;
+;; Handle for MASM 6/JWasm, since .ERR2 never runs
+;;
+		IFDEF @Version
+		IF @Version GE 600
+		IFNDEF BH_WARN			; /DBH_WARN: don't exit with error
+	.ERRNZ	(BYTES_HERE_&NEXT_LBL LT 0) AND (0 - BYTES_HERE_&NEXT_LBL), < bytes over. Out of space at: NEXT_LBL>
+		ENDIF
+		ENDIF
+		ENDIF
+
+;;----------------------------------------------------------------------------;
+;; Handle for MASM 5.x
+;;
 		IFDEF BYTES_HERE_&NEXT_LBL
 		IF2
 		IF BYTES_HERE_&NEXT_LBL LT 0
+			IFNDEF BH_WARN
 		.ERR2
+			ENDIF
 	BYTES_HERE_OUT	NEXT_LBL,%($-NEXT_LBL)
 		ELSE
 		IFDEF FILL_BYTE
