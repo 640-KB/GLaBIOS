@@ -5016,6 +5016,10 @@ INT_KB_TOGGLE_TURBO ENDP
 ; Input: (required)
 ;	SI = on first call: sign bit set (from POST_MEMORY string offset)
 ;----------------------------------------------------------------------------;
+; Defined as a macro to enable it to be relocated for some builds without
+; duplicating code.
+;----------------------------------------------------------------------------;
+TD3300_MEM_CLEAR_CODE MACRO
 TD3300_MEM_CLEAR PROC
 
 			IF ARCH_SUB_TYPE NE ARCH_NEST
@@ -5085,6 +5089,11 @@ TD_DONE_ZERO_ALL_RAM:
 	JMP	NEAR PTR TD_MEM_CLEAR_DONE	; return, RAM test complete
 			ENDIF				; END NE ARCH_NEST
 TD3300_MEM_CLEAR ENDP
+		ENDM
+
+		IF ROM_SIZE_K LE 8
+	TD3300_MEM_CLEAR_CODE			; (relocated to ROM_TOP if ROM_SIZE > 8)
+		ENDIF
 			ENDIF				; END EQ TD_UPMEM
 			ENDIF				; END EQ ARCH_TD3300
 
@@ -5679,6 +5688,48 @@ FDC_POST ENDP
 			ENDIF				; IF FDC_ENABLE
 
 ;----------------------------------------------------------------------------;
+;  Get Hard Drive Parameters
+;----------------------------------------------------------------------------;
+;  Input:
+;	DL = drive number
+;  Output:
+; 	CF if Error
+;	AL = number of heads (AX if no error)
+; 	AH = return code
+;	BX = last cylinder
+; 	CX = logical last index of sectors/track
+;	DX = number of hard disk drives (all)
+;----------------------------------------------------------------------------;
+; Defined as a macro to enable it to be relocated for some builds without
+; duplicating code.
+;----------------------------------------------------------------------------;
+GET_DISK_PARAMS_CODE MACRO
+GET_DISK_PARAMS PROC
+	MOV	AH, 8 				; Get Drive in DL Parameters: 
+	INT	13H					;  CH = Last cyl, CL = sec + cyl hi
+							;  DH = heads, DL = # drives
+							;  ES:DI = drive table
+	JC	GET_DISK_PARAMS_ERR 		; if error, exit
+	MOV	BX, CX 				; BX = last cylinder
+	XCHG	BH, BL 				; swap bytes
+			IF CPU_TYPE	EQ CPU_V20
+	SHR	BH, 6 				; BX = cylinder (10 bits)
+			ELSE
+	ROL	BH, 1 				; rotate high two bits into low bits
+	ROL	BH, 1
+	AND	BH, 11B				; BX = cylinder (10 bits)
+			ENDIF
+	AND	CX, 00111111B			; CX = logical last index of sec/trk
+	MOV	AL, DH
+	INC	AX					; convert heads to 1 index (count)
+	INC	BX					; convert cylinders to 1 index
+	XOR	DH, DH				; clear high byte of DX, CF = 0
+GET_DISK_PARAMS_ERR:
+	RET
+GET_DISK_PARAMS ENDP
+		ENDM
+
+;----------------------------------------------------------------------------;
 ; Detect and show hard drive info
 ;----------------------------------------------------------------------------;
 HDD_POST PROC
@@ -5731,42 +5782,7 @@ HDD_POST_SHOW_LOOP:
 	JMP	SHORT HDD_POST_DONE
 
 			IF INT_19_EXP_BOOT EQ 1 AND POST_HD_PARMS EQ 1
-;----------------------------------------------------------------------------;
-;  Get Hard Drive Parameters
-;----------------------------------------------------------------------------;
-;  Input:
-;	DL = drive number
-;  Output:
-; 	CF if Error
-;	AL = number of heads (AX if no error)
-; 	AH = return code
-;	BX = last cylinder
-; 	CX = logical last index of sectors/track
-;	DX = number of hard disk drives (all)
-;----------------------------------------------------------------------------;
-GET_DISK_PARAMS PROC
-	MOV	AH, 8 				; Get Drive in DL Parameters: 
-	INT	13H					;  CH = Last cyl, CL = sec + cyl hi
-							;  DH = heads, DL = # drives
-							;  ES:DI = drive table
-	JC	GET_DISK_PARAMS_ERR 		; if error, exit
-	MOV	BX, CX 				; BX = last cylinder
-	XCHG	BH, BL 				; swap bytes
-			IF CPU_TYPE	EQ CPU_V20
-	SHR	BH, 6 				; BX = cylinder (10 bits)
-			ELSE
-	ROL	BH, 1 				; rotate high two bits into low bits
-	ROL	BH, 1
-	AND	BH, 11B				; BX = cylinder (10 bits)
-			ENDIF
-	AND	CX, 00111111B			; CX = logical last index of sec/trk
-	MOV	AL, DH
-	INC	AX					; convert heads to 1 index (count)
-	INC	BX					; convert cylinders to 1 index
-	XOR	DH, DH				; clear high byte of DX, CF = 0
-GET_DISK_PARAMS_ERR:
-	RET
-GET_DISK_PARAMS ENDP
+	GET_DISK_PARAMS_CODE			; GET_DISK_PARAMS PROC (see macro)
 			ENDIF
 
 HDD_POST_NONE:
@@ -6663,6 +6679,14 @@ IO_DELAY_MS_FDC	EQU IO_DELAY_MS
 
 		IF CASSETTE EQ 1
 ;----------------------------------------------------------------------------;
+; Cassette equates for indirect memory references to save code bytes
+;----------------------------------------------------------------------------;
+_CAS_CRC		EQU	WORD PTR[SI]
+_CAS_PREV		EQU	BYTE PTR[SI][CAS_PREV-CAS_CRC]
+_CAS_TIME_CNT	EQU	WORD PTR[SI][CAS_TIME_CNT-CAS_CRC]
+_CAS_BIOS_BREAK	EQU	BYTE PTR[SI][BIOS_BREAK-CAS_CRC]
+
+;----------------------------------------------------------------------------;
 ; CAS_READ_WORD: read 16 bits, add to working CRC
 ;----------------------------------------------------------------------------;
 ; Output:
@@ -6729,12 +6753,56 @@ CAS_READ_BYTE_RET:
 
 CAS_READ_BYTE ENDP
 CAS_READ_WORD ENDP
+
+;----------------------------------------------------------------------------;
+; CAS_CRC_ADD: Add current bit to CRC message
+;----------------------------------------------------------------------------;
+; Input:
+;	CF = bit to add
+;	SI = OFFSET CAS_CRC
+;----------------------------------------------------------------------------;
+; This is (effectively) CRC16-CCITT as used by IBM for SDLC/HDLC. It uses a
+; 0FFFFh initial/preset value, 1021h polynomial and has an expected residue
+; value of 01D0Fh.
+;
+; cf = ( ( crc & 0x8000 ) >> 15 ) ^ CF;
+; if ( cf ) {
+;	crc = crc ^ (0x1021 >> 1);
+; }
+; crc = crc << 1 | cf;
+; return crc;
+;
+; https://stackoverflow.com/questions/62771192/crc16-ccitt-calculation
+; http://bitsavers.trailing-edge.com/pdf/ibm/datacomm/GA27-3093-3_SDLC_Concepts_Jun86.pdf
+;----------------------------------------------------------------------------;
+CAS_CRC_PRE		EQU	0FFFFh	; Cassette CRC16-CCITT preset value
+CAS_CRC_RES		EQU	01D0Fh	; Cassette CRC16-CCITT residue value
+CAS_CRC_POLY 	EQU 	01021h	; Cassette CRC16-CCITT polynomial
+
+CAS_CRC_ADD PROC
+	XCHG	AX, _CAS_CRC		; get working CRC, save AX
+	RCR	AX, 1				; set up for RCL
+	RCL	AX, 1				; OF = MSB(AX) != CF
+	CLC					; CF = OF
+	JNO	CAS_CRC_SHIFT		; if OF: AX = AX XOR 0810h
+	XOR	AX, CAS_CRC_POLY SHR 1	; divide by polynomial (already shifted)
+	STC					; CF = OF
+CAS_CRC_SHIFT:
+	ADC	AX, AX			; add bit to working CRC value
+	XCHG	_CAS_CRC, AX		; store working CRC, restore AX
+	RET
+CAS_CRC_ADD ENDP
+
 		ENDIF				; CASSETTE EQ 1
 
 		IF KB_EXT EQ 1
 ;----------------------------------------------------------------------------;
 ; INT 16H Extended KB helper functions [2/2]
 ;----------------------------------------------------------------------------;
+; Defined as a macro to enable it to be relocated for some builds without
+; duplicating code.
+;----------------------------------------------------------------------------;
+EKB_INT_16_2_CODE MACRO
 EKB_INT_16_2 PROC
 
 ;----------------------------------------------------------------------------;
@@ -6815,6 +6883,14 @@ EKB_INT_SYSRQ ENDP
 			ENDIF				; /IF EKB_INT_SR EQ 1
 
 EKB_INT_16_2 ENDP
+		ENDM
+
+		IF ROM_SIZE_K LE 8
+;----------------------------------------------------------------------------;
+; INT 16H Extended KB helper functions [2/2] (Normal 8K ROM build)
+;----------------------------------------------------------------------------;
+	EKB_INT_16_2_CODE				; KB_PUT_BUFFER, EKB_INT_SYSRQ
+		ENDIF
 		ENDIF					; /IF KB_EXT EQ 1
 
 BYTES_HERE	INT_19
@@ -6992,29 +7068,7 @@ INT_19 ENDP
 ; 	CX = logical last index of sectors/track
 ;	DX = number of hard disk drives (all)
 ;----------------------------------------------------------------------------;
-GET_DISK_PARAMS PROC
-	MOV	AH, 8 				; Get Drive in DL Parameters: 
-	INT	13H					;  CH = Last cyl, CL = sec + cyl hi
-							;  DH = heads, DL = # drives
-							;  ES:DI = drive table
-	JC	GET_DISK_PARAMS_ERR 		; if error, exit
-	MOV	BX, CX 				; BX = last cylinder
-	XCHG	BH, BL 				; swap bytes
-			IF CPU_TYPE	EQ CPU_V20
-	SHR	BH, 6 				; BX = cylinder (10 bits)
-			ELSE
-	ROL	BH, 1 				; rotate high two bits into low bits
-	ROL	BH, 1
-	AND	BH, 11B				; BX = cylinder (10 bits)
-			ENDIF
-	AND	CX, 00111111B			; CX = logical last index of sec/trk
-	MOV	AL, DH
-	INC	AX					; convert heads to 1 index (count)
-	INC	BX					; convert cylinders to 1 index
-	XOR	DH, DH				; clear high byte of DX, CF = 0
-GET_DISK_PARAMS_ERR:
-	RET
-GET_DISK_PARAMS ENDP
+	GET_DISK_PARAMS_CODE			; GET_DISK_PARAMS PROC (see macro)
 
 			ENDIF
 
@@ -9786,12 +9840,11 @@ FDC_RECAL_SEEK_TEST ENDP
 ;----------------------------------------------------------------------------;
 ; End of INT 13h CSM ORG
 ;
-			IF KB_EXT EQ 1
-			IF KB_EXT_RELOCATE EQ 0
 ;----------------------------------------------------------------------------;
-; Extended Ctrl + scan code replacements.
-; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
-;
+; EKB Ctrl scan code tables defined as a macro to enable it to be relocated
+; for some builds without duplicating code.
+;----------------------------------------------------------------------------;
+EKB_CTRL_SCAN_TBL_DATA MACRO
 EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
 	DB	48H					; x [6] Up Arrow / 8
 	DB	4AH					;   [5] Keypad -
@@ -9801,11 +9854,9 @@ EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
 	DB	4EH					;   [1] Keypad +
 	DB	53H					; x [0] Del
 L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
+		ENDM
 
-;----------------------------------------------------------------------------;
-; Scan code replacements for EKB_CTRL_SCAN_TBL
-; Table is aligned so that even offsets are E0
-;
+EKB_CTRL_SCAN_TBL_REP_DATA MACRO
 EKB_CTRL_SCAN_TBL_REP LABEL BYTE
 	DB	8DH					; x [6] Up Arrow / 8
 	DB	8EH					;   [5] Keypad -
@@ -9815,6 +9866,21 @@ EKB_CTRL_SCAN_TBL_REP LABEL BYTE
 	DB	90H					;   [1] Keypad +
 	DB	93H					; x [0] Del
 L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
+		ENDM
+
+			IF KB_EXT EQ 1
+			IF KB_EXT_RELOCATE EQ 0
+;----------------------------------------------------------------------------;
+; Extended Ctrl + scan code replacements.
+; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
+;
+	EKB_CTRL_SCAN_TBL_DATA			; (see macro)
+
+;----------------------------------------------------------------------------;
+; Scan code replacements for EKB_CTRL_SCAN_TBL
+; Table is aligned so that even offsets are E0
+;
+	EKB_CTRL_SCAN_TBL_REP_DATA			; (see macro)
 			ENDIF
 			ENDIF
 INT_13_END:						; start offset for KB relocate
@@ -12468,68 +12534,11 @@ KB_WAIT_READ_KEY ENDP
 ; Table is aligned so that even offsets are E0
 ;
 			IF KB_EXT_RELOCATE NE 0
-EKB_CTRL_SCAN_TBL_REP LABEL BYTE
-	DB	8DH					; x [6] Up Arrow / 8
-	DB	8EH					;   [5] Keypad -
-	DB	91H					; x [4] Down Arrow / 2
-	DB	8FH					;   [3] Keypad 5
-	DB	92H					; x [2] Ins / 0
-	DB	90H					;   [1] Keypad +
-	DB	93H					; x [0] Del
-L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
+	EKB_CTRL_SCAN_TBL_REP_DATA			; (see macro)
 			ENDIF
 
 EKB_INT_16_1 ENDP
 			ENDIF				; /IF KB_EXT EQ 1
-
-			IF CASSETTE EQ 1
-;----------------------------------------------------------------------------;
-; Cassette equates for indirect memory references to save code bytes
-;----------------------------------------------------------------------------;
-_CAS_CRC		EQU	WORD PTR[SI]
-_CAS_PREV		EQU	BYTE PTR[SI][CAS_PREV-CAS_CRC]
-_CAS_TIME_CNT	EQU	WORD PTR[SI][CAS_TIME_CNT-CAS_CRC]
-_CAS_BIOS_BREAK	EQU	BYTE PTR[SI][BIOS_BREAK-CAS_CRC]
-
-;----------------------------------------------------------------------------;
-; CAS_CRC_ADD: Add current bit to CRC message
-;----------------------------------------------------------------------------;
-; Input:
-;	CF = bit to add
-;	SI = OFFSET CAS_CRC
-;----------------------------------------------------------------------------;
-; This is (effectively) CRC16-CCITT as used by IBM for SDLC/HDLC. It uses a
-; 0FFFFh initial/preset value, 1021h polynomial and has an expected residue
-; value of 01D0Fh.
-;
-; cf = ( ( crc & 0x8000 ) >> 15 ) ^ CF;
-; if ( cf ) {
-;	crc = crc ^ (0x1021 >> 1);
-; }
-; crc = crc << 1 | cf;
-; return crc;
-;
-; https://stackoverflow.com/questions/62771192/crc16-ccitt-calculation
-; http://bitsavers.trailing-edge.com/pdf/ibm/datacomm/GA27-3093-3_SDLC_Concepts_Jun86.pdf
-;----------------------------------------------------------------------------;
-CAS_CRC_PRE		EQU	0FFFFh	; Cassette CRC16-CCITT preset value
-CAS_CRC_RES		EQU	01D0Fh	; Cassette CRC16-CCITT residue value
-CAS_CRC_POLY 	EQU 	01021h	; Cassette CRC16-CCITT polynomial
-
-CAS_CRC_ADD PROC
-	XCHG	AX, _CAS_CRC		; get working CRC, save AX
-	RCR	AX, 1				; set up for RCL
-	RCL	AX, 1				; OF = MSB(AX) != CF
-	CLC					; CF = OF
-	JNO	CAS_CRC_SHIFT		; if OF: AX = AX XOR 0810h
-	XOR	AX, CAS_CRC_POLY SHR 1	; divide by polynomial (already shifted)
-	STC					; CF = OF
-CAS_CRC_SHIFT:
-	ADC	AX, AX			; add bit to working CRC value
-	XCHG	_CAS_CRC, AX		; store working CRC, restore AX
-	RET
-CAS_CRC_ADD ENDP
-			ENDIF			; IF CASSETTE EQ 1
 
 BYTES_HERE	INT_12
 
@@ -14098,19 +14107,31 @@ EKB_INT_15_4F ENDP
 ; Extended Ctrl + scan code replacements (relocated)
 ; Table is aligned so that even offsets are E0 and odd are F0 filter codes.
 ;
-EKB_CTRL_SCAN_TBL	LABEL BYTE			; E0
-	DB	48H					; x [6] Up Arrow / 8
-	DB	4AH					;   [5] Keypad -
-	DB	50H					; x [4] Down Arrow / 2
-	DB	4CH					;   [3] Keypad 5
-	DB	52H					; x [2] Ins / 0
-	DB	4EH					;   [1] Keypad +
-	DB	53H					; x [0] Del
-L_EKB_CTRL_SCAN_TBL	EQU $-EKB_CTRL_SCAN_TBL
+	EKB_CTRL_SCAN_TBL_DATA			; (see macro)
 			ENDIF
 
 			ASSUME DS:NOTHING, ES:NOTHING
 EKB_INT_09 ENDP
+
+		IF ROM_SIZE_K GT 8
+;----------------------------------------------------------------------------;
+; INT 16H Extended KB helper functions [2/2] (relocated for > 8K ROM)
+;----------------------------------------------------------------------------;
+			ASSUME DS:_BDA
+	EKB_INT_16_2_CODE				; KB_PUT_BUFFER, EKB_INT_SYSRQ
+			ASSUME DS:NOTHING
+		ENDIF
+
+		IF ARCH_TYPE EQ ARCH_TD3300 AND ROM_SIZE_K GT 8
+		IF TD_UPMEM EQ 1
+;----------------------------------------------------------------------------;
+; TD3300A upper memory bank check/clear (relocated using TD3300_MEM_CLEAR_CODE)
+;----------------------------------------------------------------------------;
+			ASSUME DS:_BDA
+	TD3300_MEM_CLEAR_CODE
+			ASSUME DS:NOTHING
+		ENDIF
+		ENDIF
 
 ;----------------------------------------------------------------------------;
 ; END of INT 09h Extended Keyboard ISR
