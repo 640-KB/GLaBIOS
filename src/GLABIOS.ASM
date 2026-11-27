@@ -264,7 +264,7 @@ FDC_ZERO_BDA	=	0		; clear FDC FIFO buffer between ops
 FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
 						;   1=return partial/successful sector count
 KB_HLT_WAIT		=	1		; Halt CPU during KB wait
-KB_BUF_BDA		=	0		; 1=use BDA KB buffer ptrs (40:80-83)
+KB_BUF_BDA		=	1		; 1=use BDA KB buffer ptrs (40:80-83)
 						;   0=static offsets (-3 bytes)
 INT_19_BOOT_HD	=	0		; Try IPL to floppy then hard drive (80h)
 MBR_CHECK		=	0		; Verify magic number of DOS MBR at boot
@@ -652,13 +652,14 @@ CASSETTE		=	0			; use all features on 5150
 CGA_SNOW_REMOVE	=	0			; disable CGA snow removal
 RAM_TEST_LONG	=	0			; disable long RAM test
 OEM_FONT		=	1			; use OEM style font
+KB_EXT		=	0			; not implemented
 MARTY_FAST_BOOT	=	0			; faster boot
 		IF ARCH_TYPE EQ ARCH_TURBO
 ;TURBO_TYPE		=	TURBO_STD		; use high = turbo
 TURBO_TYPE		=	TURBO_REV		; use low = turbo
 		ENDIF
 		IF MAX_RAM_AUTO EQ 1		; select max RAM from video switch
-POST_TEST_PIT_1	=	00			; disable to free code space
+;POST_TEST_PIT_1	=	00			; disable to free code space
 		ENDIF
 		IF MARTY_FAST_BOOT EQ 1
 RAM_TEST_NONE	=	1			; disable ALL RAM test
