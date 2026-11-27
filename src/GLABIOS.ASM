@@ -114,7 +114,7 @@ VER_NAME		EQU	'GLaBIOS'
 VER_NUM		EQU	'0.8b7'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'11/01/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'11/26/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
@@ -7931,8 +7931,13 @@ INT_09 PROC
 	PUSHX	DS, ES					; save segment registers
 	MOV	CX, SEG _BDA 				; CX = BIOS Data Area, CH = 0
 	MOV	DS, CX					; DS = BIOS Data Area
+			IF KB_EXT EQ 0
+	PUSH	CS					; ES = BIOS code segment
+	POP	ES
+			ELSE
 	MOV	DX, CS					; ES = BIOS code segment
 	MOV	ES, DX
+			ENDIF
 	MOV	AL, AH					; AL = original scan code
 	MOV	SI, OFFSET KB_FLAGS2			; SI = KB_FLAGS2
 			IF KB_EXT EQ 1
@@ -8113,7 +8118,7 @@ INT_KB_DONE_2:
 ;----------------------------------------------------------------------------;
 KB_INT_CHAR:						; is a regular key ?
 	SHL	AL, 1						; align index for table
-			IF KB_FILTER_SC EQ 1
+			IF KB_FILTER_SC EQ 1 OR KB_EXT EQ 0
 	CMP	AL, L_KEY_SCAN_TBL			; is make/break code valid?
 	JAE	INT_KB_DONE					; if so, discard key and exit
 			ENDIF
@@ -11870,12 +11875,16 @@ INT_10_GET_CUR_ADDR PROC
 	MOV	AL, BH			; AL = display page
 	MOV	ES, VID_MEM_SEG		; ES = video RAM segment
 	CBW					; AX = page number
-	XCHG	AX, DI			; DI = page number
 			IF INT_10_EXP_SCROLL EQ 1
+	MOV	DI, AX			; DI = page number
+	TEST	AX, AX			; is page 0?
+	JZ	GET_CUR_ADDR_0		; if so, skip MUL
 	MOV	AL, BYTE PTR VID_BUF_SZ[1]	; AL = VID_BUF_SZ (high byte)
 	MUL	BH				;  (low always 00)
 	XCHG	AL, AH			; AX = page size * page (base offset)
+GET_CUR_ADDR_0:
 			ELSE
+	XCHG	AX, DI			; DI = page number
 	MOV	AX, VID_BUF_SZ		; AX = VID_BUF_SZ
 	MUL	DI				; AX = page size * page (base offset)
 			ENDIF
