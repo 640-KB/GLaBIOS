@@ -295,6 +295,10 @@ MUTE_TANDY		=	0		; mute buzzing on Tandy 3 Voice
 MUSHROOM_HACK	=	0		; workaround delay if PIT is stopped
 INT_10_SCR_REG	=	1		; Preserve CX and DX on INT 10h scroll
 INT_10_SCR_COLCHK	=	0		; check col bounds on INT 10h scroll
+INT_10_OEM_QUIRKS	=	0		; 1 = replicate OEM BIOS quirks: 
+						;  0Eh past last col doesn't wrap, scroll
+						;  fills attr from new cell, 02h BH not
+						;  range checked. 0 = clone behavior
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
 ROM_SCAN_IMR	=	1		; IMR after each option ROM init: 0=leave
@@ -324,7 +328,8 @@ FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
 ;
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
-INT_10_EXP_CRTC	EQU	0		; Smaller (-5 bytes) INT 10h CRTC (slightly slower)
+INT_10_EXP_CRTC	EQU	0		; Slower (but -5 bytes) INT 10h CRTC
+INT_10_EXP_GFX	EQU	1		; Faster (but +6 bytes) INT 10h AH=09/0A gfx mode
 EKB_CA_HOLD		EQU	1		; ensure ctrl/alt set in KB_FLAGS1 if
 						;  either is held
 
@@ -406,6 +411,7 @@ KB_EXT		=	0			; disable Extended Keyboard by default
 INT_10_SCR_COLCHK	=	0			; consistent with 5150 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
+INT_10_OEM_QUIRKS	=	1			; OEM behavior
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -420,6 +426,7 @@ KB_BUF_BDA		=	1			; use BDA KB start/end pointers
 INT_10_SCR_COLCHK	=	0			; consistent with 5160 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
+INT_10_OEM_QUIRKS	=	1			; OEM behavior
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -735,6 +742,7 @@ DRAM_REFRESH	=	UNSAFE_DIV		; set DRAM refresh divisor
 EKB_EXT_RESET	=	1			; allow EAh reset byte on ext. keyboard
 EKB_EXT_CHK		=	1			; set BDA extended keyboard flags
 FD_TRACK_RELO	=	1			; always relocate FD_TRACK in BDA
+KB_BUF_BDA		=	1			; always use BDA for KB buffer ptr
 		IF ARCH_TYPE NE ARCH_5150
 ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 		ENDIF					;  and not 5150
@@ -10489,8 +10497,13 @@ INT_10_1 ENDP
 INT_10_2 PROC
 	PUSH	AX
 	MOV	AL, BH			; AL = new video page
+			IF INT_10_OEM_QUIRKS EQ 0
+;----------------------------------------------------------------------------;
+; OEM BIOS does not bounds check page number (ex: BH=8 stores over 40:60)
+;
 	CMP	AL, 7				; is new video page > 7?
 	JA	INT_10_2_DONE		; if so, not valid, return
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; 1. Set cursor position in BDA
@@ -11247,7 +11260,9 @@ INT_10_9 PROC
 INT_10_A PROC
 	PUSH	CX
 	PUSH	AX				; save AX
+			IF INT_10_EXP_GFX EQ 0 ; (only ES, not DI needed in GFX mode)
 	CALL	INT_10_GET_CUR_ADDR	; ES:DI = video RAM offset of cursor
+			ENDIF
 	MOV	AL, VID_MODE		; AL = current video mode (0-7)
 	CMP	AL, 7				; is MDA mode 7?
 	JNZ	INT_10_CHK_CGA		; if not, jump to check CGA
@@ -11256,6 +11271,9 @@ INT_10_A PROC
 ; Use standard, fast routine for direct video memory writes
 ;
 INT_10_9A_FAST:
+			IF INT_10_EXP_GFX EQ 1
+	CALL	INT_10_GET_CUR_ADDR	; ES:DI = video RAM offset of cursor
+			ENDIF
 	POP	AX				; restore AX
 	CMP	AH, 9				; is function 9 (char + attribute)?
 	JZ	INT_10_9_FAST		; if so, jump
@@ -11290,6 +11308,9 @@ INT_10_CHK_CGA:
 ; screen blanking.
 ;
 INT_10_9A_CGA:
+			IF INT_10_EXP_GFX EQ 1
+	CALL	INT_10_GET_CUR_ADDR	; ES:DI = video RAM offset of cursor
+			ENDIF
 	POP	AX				; restore AX
 	PUSH	BX				; save BX
 	PUSH	DX
@@ -11520,15 +11541,22 @@ INT_10_9A_GFX_HIGH_WR:
 ;----------------------------------------------------------------------------;
 ; Calculate graphics memory address for current position
 ;----------------------------------------------------------------------------;
-; Input: DS = BDA
+; Input:
+;	DS = BDA
+;	ES = video RAM segment (if INT_10_EXP_GFX = 0)
 ; Output:
 ;	DI = Current cursor vid mem offset
-;
+;	ES = video RAM segment (if INT_10_EXP_GFX = 1)
 ; Clobbers DX
 ;----------------------------------------------------------------------------;
 INT_10_GFX_CHARPOS PROC
 			ASSUME DS:_BDA
+			IF INT_10_EXP_GFX EQ 1
+	MOV	ES, VID_MEM_SEG		; ES = video RAM segment
+	XCHG	AX, DI			; save original AX
+			ELSE
 	MOV	DI, AX			; save original AX
+			ENDIF
 	MOV	AL, BYTE PTR VID_COLS	; AL = screen mode cols (40 or 80)
 	MOV	DX, VID_CURS_POS		; DH = cursor row pos, DL = column
 	MUL	DH				; AX = screen cols * current row
@@ -11774,7 +11802,11 @@ INT_10_E_CHAR:
 	MOV	AL, BYTE PTR VID_COLS	; get screen cols (80 or 40)
 	DEC	AX				; fix 0 index (79 or 39)
 	CMP	DL, AL			; reached end of screen cols?
-	JB	NEXT_COL			; jump if not
+			IF INT_10_OEM_QUIRKS EQ 1
+	JNE	NEXT_COL			; only wrap if last col NOT past
+			ELSE
+	JB	NEXT_COL			; wrap if last col or past
+			ENDIF
 	MOV	DL, -1			; else move to first col and next row
 NEXT_COL:
 	INC	DX				; move to next column (and maybe row)
@@ -11786,6 +11818,9 @@ INT_10_E_SCROLL:
 	CMP	DH, VID_DEF_ROWS		; moved past last row?
 	JBE	INT_10_E_CURS		; if not, no scroll necessary
 	DEC	DH				; undo row scroll
+			IF INT_10_OEM_QUIRKS EQ 1
+	CALL	INT_10_2			; set cursor first fill attr. is the new cell
+			ENDIF
 	CALL	INT_10_IS_TXT		; ZF = 1 if CGA/MDA Text, ZF = 0 if gfx
 	CBW					; if gfx mode, attribute AH = 0
 	JNZ	INT_10_E_SCROLL_UP	; jump if graphics
@@ -11807,6 +11842,9 @@ INT_10_E_SCROLL_UP:
 	CALL	INT_10_6			; INT 10H, 06H Scroll Window Up
 	POP	DX				; restore cursor bottom
 	POP	BX				; restore video page (BH)
+			IF INT_10_OEM_QUIRKS EQ 1
+	JMP	SHORT INT_10_E_DONE	; cursor already set
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Set new cursor position
