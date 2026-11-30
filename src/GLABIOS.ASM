@@ -302,12 +302,13 @@ INT_10_OEM_QUIRKS	=	0		; 1 = replicate OEM BIOS quirks:
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
 ROM_SCAN_IMR	=	1		; IMR after each option ROM init: 0=leave
-						;  as is, 1=restore the saved IMR,
+						;  as is (OEM), 1=reset btwn ROM INITs (GB),
 						;  2=AND with the saved IMR (merge them)
 FEATURE_BYTES	=	1		; include build options in build binary
 EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
+EKB_INT_15_CONF	=	1		; handle INT 15, C0H System Config
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
@@ -329,7 +330,7 @@ FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
 INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
 INT_10_EXP_CRTC	EQU	0		; Slower (but -5 bytes) INT 10h CRTC
-INT_10_EXP_GFX	EQU	1		; Faster (but +6 bytes) INT 10h AH=09/0A gfx mode
+INT_10_EXP_GFX	=	1		; Faster (but +6 bytes) INT 10h AH=09/0A gfx mode
 EKB_CA_HOLD		EQU	1		; ensure ctrl/alt set in KB_FLAGS1 if
 						;  either is held
 
@@ -447,11 +448,14 @@ TURBO_SWITCH	=	1			; boot under hardware Turbo control
 TD_WS_SETUP		=	0			; set 0 WS register on boot (+9 bytes)
 TD_UPMEM		=	1			; clear and display upper memory bank
 ;UNSAFE_REFRESH	=	1			; not always stable on ST-12
-;DETECT_GAM		=	0			; disable (not enough ROM space)
+DETECT_GAM		=	0			; disable (not enough ROM space)
 		IF TD_UPMEM EQ 1
 RAM_DIGITS		=	4			; display RAM as four digits
 		ENDIF
 		IF KB_EXT EQ 1
+		IF EKB_INT_15_CONF EQ 1 AND CPU_TYPE EQ CPU_8088 
+INT_10_EXP_GFX	=	0			; disable (not enough ROM space for now)
+		ENDIF
 ;ROM_SIZE		EQU	9			; optionally extend ROM size to 9K
 ;FDC_ENABLE		=	0			; OR remove FDC to enable EXT_KB
 							;  if using GLaDISK for floppy
@@ -2383,6 +2387,43 @@ V40_INIT_EHB	STRUC
 					;	1=Pin, 0=internal, Bits 1-0 Prescale Div For Internal
 V40_INIT_EHB	ENDS
 				ENDIF
+
+;----------------------------------------------------------------------------;
+; INT 15H, C0H - Feature Information Byte
+;----------------------------------------------------------------------------;
+; 84218421
+; 7 	    |		- FB_DMA3	DMA channel 3 used by fixed disk BIOS
+;  6      |		- FB_PIC2	8259 present
+;   5     |		- FB_RTC	RTC present (AT/DS only)
+;    4    |		- FB_KBI	INT 15h,4Fh (kbd intercept) support
+;     3   |		- FB_EE	INT 15h,41h (wait for external event) support
+;      2  |		- FB_EBDA	Extended BIOS Data Area (EBDA)allocated
+;       1 |		- FB_BUS	0=PC bus, 1=Micro Channel
+;        0|		- FB_RES	reserved
+; https://stanislavs.org/helppc/int_15-c0.html
+;----------------------------------------------------------------------------;
+C0_FB_R RECORD	FB_DMA3:1=1,FB_PIC2:1,FB_RTC:1,FB_KBI:1=EKB_INT_15,FB_EE:1,FB_EBDA:1,FB_BUS:1,FB_RES:1
+
+;----------------------------------------------------------------------------;
+; INT 15H, C0H - System configuration parameter
+;----------------------------------------------------------------------------;
+; Offset Size	     Description
+; 
+; 00	word	length of descriptor (8 minimum)
+; 02	byte	model byte (same as F000:FFFE, not reliable)
+; 03	byte	secondary model byte
+; 04	byte	BIOS revision level (zero based)
+; 05	byte	feature information, see below
+; 06	dword	reserved
+;----------------------------------------------------------------------------;
+INT_15_SYS_C STRUC
+C0_ARCH_ID		DB	ARCH_ID	; model byte (same as F000:FFFE)
+C0_ARCH_TYPE	DB	ARCH_TYPE	; sub-model/vendor byte
+C0_BIOS_REV		DB	080		; BIOS revision level
+C0_FB			DB	?		; system feature byte C0_FB_R (MASM 5 
+						;  doesn't support records in STRUCTs)
+C0_RES		DD	0		; (reserved and a huge waste of bytes)
+INT_15_SYS_C ENDS
 
 ;============================================================================;
 ;
@@ -5647,7 +5688,9 @@ FDC_POST PROC
 FDC_POST_TESTS_DRV:
 	MOV	DI, OFFSET FD_LAST_OP		; DI = FD_LAST_OP to use INT 13h PROCs
 				IF POST_TEST_SEEK EQ 1
+	PUSH	CX
 	CALL	FDC_RECAL_SEEK_TEST		; recal and seek test
+	POP	CX
 				ELSE
 	CALL	FDC_RECAL				; do a recal only
 				ENDIF
@@ -6629,7 +6672,7 @@ IO_DELAY_TICK PROC
 	XCHG	AX, BX			; DX:BX = countdown ticks
 	CALL	IO_WAIT_LATCH		; AX = start read
 IO_WAIT_MS_LOOP:
-	MOV	CX, AX			; CX = last read
+	XCHG	AX, CX			; CX = last read
 	CALL	IO_WAIT_LATCH		; AX = current counter reading
 	SUB	CX, AX			; CX = # of ticks elapsed since last reading
 
@@ -6899,12 +6942,41 @@ EKB_INT_SYSRQ ENDP
 EKB_INT_16_2 ENDP
 		ENDM
 
-		IF ROM_SIZE_K LE 8
+			IF ROM_SIZE_K LE 8
 ;----------------------------------------------------------------------------;
 ; INT 16H Extended KB helper functions [2/2] (Normal 8K ROM build)
 ;----------------------------------------------------------------------------;
 	EKB_INT_16_2_CODE				; KB_PUT_BUFFER, EKB_INT_SYSRQ
-		ENDIF
+			ENDIF
+
+EKB_INT_15_C0_CODE MACRO
+;----------------------------------------------------------------------------;
+; Handle INT 15,C0 - Return System Configuration Parameters
+; https://stanislavs.org/helppc/int_15-c0.html
+;----------------------------------------------------------------------------;
+; Input:
+;	AH = 0
+;	CF = 0 (from SUB AH, C0H)
+; Output:
+;	CF = 0 if successful
+;	   = 1 if error
+;	AH = when CF set, 80h for PC & PCjr, 86h for XT
+;	     (BIOS after 11/8/82) and AT (BIOS after 1/10/84)
+;	ES:BX = pointer to system descriptor table in ROM (INT_15_SYS_C)
+;
+; Size: 8 bytes
+;----------------------------------------------------------------------------;
+EKB_INT_15_C0 PROC
+	MOV	BX, OFFSET INT_15_SYS_CONF
+	PUSH	CS
+	POP	ES
+	IRET_F
+EKB_INT_15_C0 ENDP
+		ENDM
+			IF EKB_INT_15_CONF EQ 1 AND ARCH_SUB_TYPE NE ARCH_NEST
+	EKB_INT_15_C0_CODE			; EKB_INT_15_C0 PROC
+			ENDIF				; /EKB_INT_15_CONF EQ 1
+
 		ENDIF					; /IF KB_EXT EQ 1
 
 BYTES_HERE	INT_19
@@ -9818,12 +9890,11 @@ INT_13 ENDP
 ;	DI = OFFSET FD_LAST_OP
 ; Output:
 ;	CF if error
-; Clobbers: DI, SI, AX, BX (if FDC_ADV_SEEK)
+; Clobbers: DI, SI, AX, BX (if FDC_ADV_SEEK), CX
 ;
 ; Size: 36 bytes
 ;----------------------------------------------------------------------------;
 FDC_RECAL_SEEK_TEST PROC
-	PUSH	CX
 	CALL	FDC_RECAL				; Motor on, recal, DL = drive
 	JC	FDC_TEST_DRIVE_EXIT		; exit if error
 	JWB	FDC_TEST_DRIVE_DONE		; skip seek tests on warm boot
@@ -9843,7 +9914,6 @@ FDC_TEST_DRIVE_DONE:
 			ENDIF
 	IO_DELAY					; delay between drives
 FDC_TEST_DRIVE_EXIT:
-	POP	CX
 	RET
 
 ;----------------------------------------------------------------------------;
@@ -9899,8 +9969,18 @@ L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
 ; Table is aligned so that even offsets are E0
 ;
 	EKB_CTRL_SCAN_TBL_REP_DATA		; (see macro)
-			ENDIF
-			ENDIF
+			ENDIF				; /KB_EXT_RELOCATE EQ 0
+
+;----------------------------------------------------------------------------;
+; INT 15H, C0H data (10 bytes)
+; https://stanislavs.org/helppc/int_15-c0.html
+;
+				IF KB_EXT EQ 1 AND EKB_INT_15_CONF EQ 1
+INT_15_SYS_CONF	DW	SIZE INT_15_SYS_C
+			INT_15_SYS_C <,,,C0_FB_R<>>	; system feature byte
+				ENDIF
+
+			ENDIF				; /KB_EXT EQ 1
 INT_13_END:						; start offset for KB relocate
 INT_13_SZ	EQU	$-INT_13
 
@@ -10231,6 +10311,8 @@ INT_10_IS_CGA80 PROC
 	POP	AX
 	RET
 INT_10_IS_CGA80 ENDP
+
+POST_RSEP		DB	POST_R		; POST screen field right separator
 
 BYTES_HERE	INT_1D
 
@@ -12586,11 +12668,19 @@ KB_WAIT_READ_KEY ENDP
 ; Table is aligned so that even offsets are E0
 ;
 			IF KB_EXT_RELOCATE NE 0
-	EKB_CTRL_SCAN_TBL_REP_DATA			; (see macro)
+	EKB_CTRL_SCAN_TBL_REP_DATA	; (see macro)
+			ENDIF
+
+;----------------------------------------------------------------------------;
+; Handle INT 15,C0 - Return System Configuration Parameters (relocated for N3)
+; https://stanislavs.org/helppc/int_15-c0.html
+;----------------------------------------------------------------------------;
+			IF EKB_INT_15_CONF EQ 1 AND ARCH_SUB_TYPE EQ ARCH_NEST
+	EKB_INT_15_C0_CODE		; (see macro)
 			ENDIF
 
 EKB_INT_16_1 ENDP
-			ENDIF				; /IF KB_EXT EQ 1
+			ENDIF			; /IF KB_EXT EQ 1
 
 BYTES_HERE	INT_12
 
@@ -12651,6 +12741,17 @@ INT_15 PROC
 			IF CASSETTE EQ 1
 	CMP	AH, 3				; cassette function 0-3?
 	JBE	INT_15_CASS
+			ENDIF
+
+			IF KB_EXT EQ 1 AND EKB_INT_15_CONF EQ 1
+;----------------------------------------------------------------------------;
+; Handle INT 15,C0 - Return System Configuration Parameters
+; https://stanislavs.org/helppc/int_15-c0.html
+;
+	SUB	AH, 0C0H			; AH = 0, CF = 0 if C0H
+	JNE	NOT_C0
+	JMP	EKB_INT_15_C0
+NOT_C0:
 			ENDIF
 
 	MOV	AH, 86H 			; return with unsupported function
@@ -14534,12 +14635,6 @@ EKB_INT ENDP
 
 BYTES_HERE	OPTIONS				; various options here
 
-		ORG 0FA6EH-2			; align to GFX_CHARSET for 0 term
-OPTIONS LABEL BYTE
-
-POST_RSEP		DB	POST_R		; POST screen field right separator
-;			DB	0			; use 0 below as string term
-
 ;----------------------------------------------------------------------------;
 ; INT 1F - 8x8 Font bitmaps
 ;----------------------------------------------------------------------------;
@@ -14547,6 +14642,7 @@ POST_RSEP		DB	POST_R		; POST screen field right separator
 ; https://int10h.org/oldschool-pc-fonts/
 ;----------------------------------------------------------------------------;
 		ORG 0FA6EH
+OPTIONS:
 GFX_CHARSET LABEL BYTE
 			IF OEM_FONT EQ 1
 ;----------------------------------------------------------------------------;
