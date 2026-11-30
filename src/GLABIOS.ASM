@@ -264,7 +264,7 @@ FDC_ZERO_BDA	=	0		; clear FDC FIFO buffer between ops
 FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
 						;   1=return partial/successful sector count
 KB_HLT_WAIT		=	1		; Halt CPU during KB wait
-KB_BUF_BDA		=	1		; 1=use BDA KB buffer ptrs (40:80-83)
+KB_BUF_BDA		=	0		; 1=use BDA KB buffer ptrs (40:80-83)
 						;   0=static offsets (-3 bytes)
 INT_19_BOOT_HD	=	0		; Try IPL to floppy then hard drive (80h)
 MBR_CHECK		=	0		; Verify magic number of DOS MBR at boot
@@ -713,6 +713,12 @@ BOOT_SPEED		=	BOOT_NORMAL
 	ENDIF
 
 ;----------------------------------------------------------------------------;
+; Ctrl+Alt key (scan code) for software toggle normal/turbo speed
+;
+TURBO_TOGGLE_KEY	EQU	EKB_KP_PLUS		; Ctrl Alt +
+;TURBO_TOGGLE_KEY	EQU	EKB_KP_MINUS	; Ctrl Alt -
+
+;----------------------------------------------------------------------------;
 ; Reconfigure features as needed
 ;----------------------------------------------------------------------------;
 
@@ -779,7 +785,6 @@ CASSETTE		=	0			; remove cassette
 ; Not all ARCH_TYPEs can build with 10K ROM size. Some options may still need
 ; to be disabled. Uncomment if necessary.
 ;
-;EKB_INT_SR		=	0			; disable SysRq key support
 ;DETECT_GAM		=	0			; do not try to detect joystick port
 		ENDIF
 POST_VID_HGC	=	0			; remove HGC detection display
@@ -8286,10 +8291,9 @@ INT_KB_ALT_AND_CTRL:
 
 			IF IS_TURBO
 ;----------------------------------------------------------------------------;
-; Handle Turbo speed mode toggle Ctrl-Alt-+
+; Handle Turbo speed mode toggle Ctrl-Alt-+ (default)
 ;
-	CMP	AH, EKB_KP_PLUS				; numeric pad + key
-	;CMP	AH, EKB_KP_MINUS				; or numeric pad - key
+	CMP	AH, TURBO_TOGGLE_KEY			; Ctrl+Alt+ this key
 	JNE	INT_KB_ALT_MAYBE_CTRL
 
 	CLI
@@ -9894,7 +9898,7 @@ L_EKB_CTRL_SCAN_TBL_REP EQU $-EKB_CTRL_SCAN_TBL_REP
 ; Scan code replacements for EKB_CTRL_SCAN_TBL
 ; Table is aligned so that even offsets are E0
 ;
-	EKB_CTRL_SCAN_TBL_REP_DATA			; (see macro)
+	EKB_CTRL_SCAN_TBL_REP_DATA		; (see macro)
 			ENDIF
 			ENDIF
 INT_13_END:						; start offset for KB relocate
