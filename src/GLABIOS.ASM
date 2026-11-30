@@ -298,10 +298,12 @@ INT_10_SCR_COLCHK	=	0		; check col bounds on INT 10h scroll
 INT_10_OEM_QUIRKS	=	0		; 1 = replicate OEM BIOS quirks: 
 						;  0Eh past last col doesn't wrap, scroll
 						;  fills attr from new cell, 02h BH not
-						;  range checked. 0 = clone behavior
+						;  range checked, gfx 06h/07h AL = window
+						;  height moves 256 lines (not clears).
+						; 0 = clone/fixed behavior
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
-ROM_SCAN_IMR	=	1		; IMR after each option ROM init: 0=leave
+ROM_SCAN_IMR	=	2		; IMR after each option ROM init: 0=leave
 						;  as is (OEM), 1=reset btwn ROM INITs (GB),
 						;  2=AND with the saved IMR (merge them)
 FEATURE_BYTES	=	1		; include build options in build binary
@@ -413,6 +415,7 @@ INT_10_SCR_COLCHK	=	0			; consistent with 5150 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
+ROM_SCAN_IMR	=	0			; OEM behavior
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -428,6 +431,7 @@ INT_10_SCR_COLCHK	=	0			; consistent with 5160 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
+ROM_SCAN_IMR	=	0			; OEM behavior
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -11097,6 +11101,9 @@ INT_10_SCR_GFX_RDY:
 	TEST	AL, AL			; is number of lines to scroll 0?
 	JZ	INT_10_SCR_GFX_CLR	; if so, skip move and only clear
 	SUB	DH, AL			; DH = # of lines to write
+			IF INT_10_OEM_QUIRKS EQ 0
+	JZ	INT_10_SCR_GFX_MOVED	; if lines = window height, only clear
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Bit block transfer pixel data in video memory
@@ -11112,6 +11119,7 @@ INT_10_SCR_GFX_MOVE_LOOP:
 	ADD	SI, BP
 	DEC	DH
 	JNZ	INT_10_SCR_GFX_MOVE_LOOP
+INT_10_SCR_GFX_MOVED:
 	MOV	DH, AL			; # of lines to clear
 
 ;----------------------------------------------------------------------------;
@@ -11269,7 +11277,6 @@ INT_10_8_GFX_LOW_2:
 ; for the 8x8 1 bpp bitmap at the cursor position.
 ;
 INT_10_8_GFX_SEARCH:
-	MOV	DI, SP			; DI = char bitmap from video mem
 	MOV	SI, OFFSET GFX_CHARSET	; SI = BIOS ROM table
 	PUSH	CS				; DS = CS
 	POP	DS
@@ -11277,20 +11284,15 @@ INT_10_8_GFX_SEARCH:
 	;MOV	DS, BX
 	XOR	AX, AX			; start codepoint counter at 0
 INT_10_8_GFX_SEARCH_TBL:
-	MOV	BX, 128			; loop counter for each charset table
-INT_10_8_GFX_SEARCH_CHR:
-	PUSH	SI				; save target bitmap and ROM table offsets
-	PUSH	DI
+	MOV	DI, SP			; DI = char bitmap from video mem
 	MOV	CL, 4				; compare [CS:SI] (ROM table) to
 	REPE	CMPSW				;  [ES:DI] (char bitmap from vid mem)
-	POP	DI				; restart target bitmap at beginning 
-	POP	SI				; ROM table always advanced by 8 
 	JE	INT_10_8_GFX_DONE		; end search if match found
-	ADD	SI, 8				; next char in table
+	ADD	SI, CX			; CX = # of WORDs not compared
+	ADD	SI, CX			; next char in table (byte aligned)
 	INC	AL				; next codepoint to try
-	JZ	INT_10_8_GFX_DONE		; if AL > 255, char not found
-	DEC	BX				; dec charset loop counter
-	JNZ	INT_10_8_GFX_SEARCH_CHR	; loop until end of table set
+	JZ	INT_10_8_GFX_DONE		; if AL > 255, char not found (AX = 0)
+	JNO	INT_10_8_GFX_SEARCH_TBL	; loop until end of table (0-127)
 
 ;----------------------------------------------------------------------------;
 ; Search again in user charset at 0000:007C (INT 1Fh).
@@ -11496,6 +11498,7 @@ INT_10_9A_GFX_2:
 ;	3. Write new bitmap to CGA interlaced video memory
 ;----------------------------------------------------------------------------;
 INT_10_9A_GFX_LOW:
+	PUSH	BP
 	MOV	DL, BL			; DL = foreground color bits
 	AND	DX, 0011b			; zero extend 2 bit color
 
@@ -11526,20 +11529,16 @@ INT_10_9A_GFX_LOW_BYTE:
 	LODSB					; Load next byte
 
 ;----------------------------------------------------------------------------;
-; Parallel-deposit bits of input char and transform 1 bit pixel into 2 bpp
+; Parallel-deposit bits of input char and transform 1 bit pixel into 2 bpp.
 ;
-	PUSH	BX
-	PUSH	CX				; save bitmap counter
-	MOV	CL, 8				; loop 8 bits of input char
+	MOV	BP, 1 SHL (8 * 2 - 1)	; end bit = 8 bits * 2 bpp (offset for CF)
 INT_10_9A_GFX_LOW_PDEP:
 	SHR	AL, 1				; CF = source pixel bit
-	RCR	BX, 1				; shift CF into BX high bit
-	SAR	BX, 1				; duplicate it (2 bpp)
-	LOOP	INT_10_9A_GFX_LOW_PDEP
-	XCHG	AX, BX			; AX = result
+	RCR	BP, 1				; CF = BP high bit
+	SAR	BP, 1				; duplicate it (2 bpp), CF = is end?
+	JNC	INT_10_9A_GFX_LOW_PDEP	; loop until end bit
+	XCHG	AX, BP			; AX = result
 	XCHG	AL, AH			; convert endian
-	POP	CX
-	POP	BX
 	AND	AX, DX			; combine with color mask
 
 ;----------------------------------------------------------------------------;
@@ -11563,6 +11562,7 @@ INT_10_9A_GFX_LOW_NEXT:
 	INC	DI				; move to next video mem WORD offset
 	INC	DI
 	LOOP	INT_10_9A_GFX_LOW_CHAR	; repeat for CX number of chars
+	POP	BP
 
 INT_10_9A_MODE_GFX_DONE:
 	POPX	DS, SI, DX, BX, AX
