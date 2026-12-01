@@ -259,6 +259,8 @@ FDC_ADV_SEEK	=	1		; Advanced floppy seeking performance
 						;   to avoid unnecessary seek commands
 FD_TRACK_RELO	=	1		; Relocate FD_TRACK to non-standard offset
 						;   so 4 drives do not conflict with EKB_FLAGS
+FD_DBT_FAST		=	0		; Use faster head settle and stepping times
+						;   if ARCH_ID FBh, DOS won't use faster DBT
 FDC_ZERO_BDA	=	0		; clear FDC FIFO buffer between ops
 						;   Some HD ROMs appropriate this memory
 FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
@@ -9996,8 +9998,8 @@ BYTES_HERE	INT_1E
 ; Provides a "pluggable" method to allow additional disk ROMs or DOS to 
 ; replace this table.
 ;
-;  00  Head Step Rate (SRT) = 0CH = 12ms
-;      Head Unload Time (HUT) = 15 x (16ms increments) = 240ms(?)
+;  00  Head Step Rate (SRT) = 0CH = 8ms (0DH = 6ms if ARCH FBh or DBT_FAST)
+;      Head Unload Time (HUT) = 15 x (32ms increments @ 250K/s) = 480ms
 ;  01  Head Load Time = 2 (2ms increments) = 1, DMA flag (0 = use DMA)
 ;  02  timer ticks to wait before disk motor shutoff = 37
 ;  03  512 bytes per sector (0=128, 1=256, 2=512, 3=1024) = 2
@@ -10006,7 +10008,7 @@ BYTES_HERE	INT_1E
 ;  06  data length, if sector length not specified = 0FFH
 ;  07  gap length between sectors for format (mills) 80
 ;  08  fill byte for formatted sectors = 0F6H
-;  09  head settle time in milliseconds = 25
+;  09  head settle time in milliseconds = 25 (15 ms if ARCH FBh or DBT_FAST)
 ;  0A  motor startup time in eighths of a second = 4
 ;  MFM = 2
 ;
@@ -10015,7 +10017,11 @@ BYTES_HERE	INT_1E
 ; https://stanislavs.org/helppc/int_1e.html
 ;----------------------------------------------------------------------------;
 		ORG 	0EFC7H
+				IF ARCH_ID EQ 0FBH OR FD_DBT_FAST EQ 1
+INT_1E	DBT 	<DNB <13, 15>, 0010B, 37, 2, 8, 42, 0FFH, 80, 0F6H, 15, 4>
+				ELSE
 INT_1E	DBT 	<DNB <12, 15>, 0010B, 37, 2, 8, 42, 0FFH, 80, 0F6H, 25, 4>
+				ENDIF
 
 ;----------------------------------------------------------------------------;
 ; INT 17 - Printer BIOS Services
