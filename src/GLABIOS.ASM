@@ -327,6 +327,10 @@ BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
 IPL_SW_WARM		=	0		; 1=when IPL DIP SW1-1 is OFF always WARM boot
 FD_BOOT_RETRY	=	3		; number of times to retry floppy boot
+MEEP_PIT		=	1		; use PIT timing for turbo meeps (+5 bytes)
+TURBO_KB_EOI	=	1		; EOI before turbo toggle meeps (+22 bytes!)
+						;  this is typically only needed for AT2XT's
+						;  that don't seem to correctly buffer keys
 
 ;----------------------------------------------------------------------------;
 ; New, experimental/testing versions of core features in 0.8b.
@@ -335,8 +339,10 @@ INT_10_EXP_SCROLL	EQU	1		; experimental scrolling code!
 INT_19_EXP_BOOT	EQU	1		; experimental INT 19h boot loader!
 INT_10_EXP_CRTC	EQU	0		; Slower (but -5 bytes) INT 10h CRTC
 INT_10_EXP_GFX	=	1		; Faster (but +6 bytes) INT 10h AH=09/0A gfx mode
-EKB_CA_HOLD		EQU	1		; ensure ctrl/alt set in KB_FLAGS1 if
+EKB_CA_HOLD		=	1		; ensure ctrl/alt set in KB_FLAGS1 if
 						;  either is held
+EKB_CA_BRK_BOTH	=	0		; Ctrl/Alt break clears left and right
+						; (only use for buggy AT2XT firmware on 104 KBs)
 
 ;----------------------------------------------------------------------------;
 ; Hardware hacks!
@@ -453,6 +459,8 @@ TURBO_TYPE		=	TURBO_REV		; always use Reverse
 TURBO_SWITCH	=	1			; boot under hardware Turbo control
 TD_WS_SETUP		=	0			; set 0 WS register on boot (+9 bytes)
 TD_UPMEM		=	1			; clear and display upper memory bank
+MEEP_PIT		=	0			; disable (not enough ROM space)
+TURBO_KB_EOI	=	0			; disable (not enough ROM space)
 ;UNSAFE_REFRESH	=	1			; not always stable on ST-12
 DETECT_GAM		=	0			; disable (not enough ROM space)
 		IF TD_UPMEM EQ 1
@@ -484,6 +492,7 @@ DETECT_GAM		=	0			; disable (not enough ROM space)
 ; Configuration for UM82C088
 ;
 IPL_SW_FDC		=	1			; Use IPL SW1 for drive count
+MEEP_PIT		=	0			; disable (not enough ROM space)
 BASIC_ROM		= 	0			; disable to free code space
 		IF BASIC_ROM EQ 1			; if BASIC enabled, disable
 POST_TEST_PIC_REG	=	0			;  unnecessary tests to free code
@@ -534,6 +543,9 @@ FE_CPU_CFG		=	FE_SPD_HI		; boot to 9.54 MHz, 2 RAM WS
 FE_3_SPD		=	1			; toggle three speeds
 INT_10_SCR_REG	=	0			; clobber CX and DX on INT 10h scroll
 EKB_INT_SR		=	0			; NuXT's KBC doesn't implement SysRq
+EKB_CA_BRK_BOTH	=	1			; Workaround for some buggy AT2XT
+							;  firmware that sends only E0 for
+							;  104 (Win/Menu) keys.
 ;POST_OPT_ROM_END	=	0F800H		; don't show bundled opt ROMs on POST
 	ENDIF
 
@@ -4826,6 +4838,28 @@ CPQ_VID_KEY ENDP
 ; KB ISR Toggle Turbo mode on/off
 ;----------------------------------------------------------------------------;
 INT_KB_TOGGLE_TURBO PROC
+
+			IF TURBO_KB_EOI EQ 1
+;----------------------------------------------------------------------------;
+; Send EOI before the meeps to workaround keyboard adapters that do not seem
+; to properly buffer keys when KB clock is held (NuXT's AT2XT for example).
+; KERD flags that it's currently meeping, so any repeated or incoming turbo
+; togglin' is ignored.
+;
+; Input: DS:SI = KB_FLAGS2
+;
+	CLI							; no IRQ1, no meep
+	MOV	AL, EOI 					; End of Interrupt OCW
+	OUT	INT_P0, AL					; write EOI to port 0
+	TEST	BYTE PTR [SI][EKB_FLAGS1-KB_FLAGS2], MASK KERD ; in progress?
+	JNZ	INT_KB_TOGGLE_TURBO_RET			; if so, exit and discard key
+	OR	BYTE PTR [SI][EKB_FLAGS1-KB_FLAGS2], MASK KERD ; flag in progress
+	CALL	INT_KB_TOGGLE_TURBO_1			; beep and toggle speed
+	AND	BYTE PTR [SI][EKB_FLAGS1-KB_FLAGS2], NOT MASK KERD ; clear
+INT_KB_TOGGLE_TURBO_RET:
+	RET
+INT_KB_TOGGLE_TURBO_1:
+			ENDIF
 			IF ARCH_TYPE EQ ARCH_TD3300
 	IN	AL, TD_TURBO				; read current state
 				IF ARCH_SUB_TYPE EQ ARCH_NEST
@@ -5886,9 +5920,13 @@ ENABLE_NMI:
 ;----------------------------------------------------------------------------;
 ; Wait for the Any Key if there was an error
 ;
-	CALL	MEEPMEEP				; alert that there was an error, CX=0
+	CALL	MEEPMEEP				; alert that there was an error
 	PRINT_SZ  NL_ANY_KEY			; "Any key" string
-	XCHG	AX, CX				; wait for key press (AH=0)
+			IF IS_TURBO AND MEEP_PIT EQ 1
+	MOV	AH, 0					; wait for key press (AH=0)
+			ELSE
+	XCHG	AX, CX				; wait for key press (AH=0, CX=0)
+			ENDIF
 	INT	16H
 	CALL	CRLF					; move to next line
 			ENDIF
@@ -6560,10 +6598,10 @@ MEEPMEEP_Z PROC
 
 ;----------------------------------------------------------------------------;
 ; Two very short beeps
-; Size: 27 bytes
-; Output: CX = 0
 ;----------------------------------------------------------------------------;
-			IF IS_TURBO
+			IF IS_TURBO AND MEEP_PIT EQ 1
+MEEP_MS		EQU	40			; meep and gap length in ms
+			ELSEIF IS_TURBO
 MEEP_DELAY	EQU	40H
 			ELSE
 MEEP_DELAY	EQU	20H
@@ -6573,16 +6611,24 @@ MEEPMEEP PROC
 
 ;----------------------------------------------------------------------------;
 ; One very short beep
-; Clobbers: BX, CX
+; Clobbers: BX (and CX = 0 if not MEEP_PIT)
 ;----------------------------------------------------------------------------;
 MEEP PROC
 	PUSH	AX
 	BEEP_ON
+			IF IS_TURBO AND MEEP_PIT EQ 1
+	MOV	AX, MEEP_MS
+	CALL	IO_DELAY_MS			; meep (BX, CX, DX preserved)
+	BEEP_OFF
+	MOV	AX, MEEP_MS
+	CALL	IO_DELAY_MS			; delay between beeps
+			ELSE
 	MOV	CH, MEEP_DELAY
 	IO_DELAY				; delay while meeping
 	BEEP_OFF
 	MOV	CH, MEEP_DELAY
 	IO_DELAY				; delay between beeps
+			ENDIF
 	POP	AX
 	RET
 MEEP ENDP
@@ -8133,12 +8179,13 @@ KB_INT_IS_NUM:
 
 			IF KB_EXT EQ 1
 ;----------------------------------------------------------------------------;
-; Emit a feeble meep and exit without EOI or clearing E0 flag.
+; Emit a feeble meep, clear E0 and exit with EOI. The key (or overrun) is
+; dropped, so a pending E0 won't apply to the next scan code.
 ; (TODO: figure out a way to not have to duplicate this due to jump lengths)
 ;
 INT_KB_MEEP_DONE:
 	CALL	MEEP						; meep, block lower IRQs
-	JMP	SHORT INT_KB_DONE_EOI			; exit INT w/EOI, don't clear E0/E1
+	JMP	SHORT INT_KB_DONE				; clear E0, EOI and exit INT
 			ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -8374,9 +8421,14 @@ INT_KB_ALT_AND_CTRL:
 	CMP	AH, TURBO_TOGGLE_KEY			; Ctrl+Alt+ this key
 	JNE	INT_KB_ALT_MAYBE_CTRL
 
+			IF TURBO_KB_EOI EQ 1
+	CALL	INT_KB_TOGGLE_TURBO			; EOI, beep and toggle speed
+	JMP	SHORT INT_KB_DONE_NO_EOI		; exit and discard key
+			ELSE
 	CLI
 	CALL	INT_KB_TOGGLE_TURBO			; beep and toggle speed
 	JMP	SHORT INT_KB_DONE_EOI			; EOI, exit and discard key
+			ENDIF
 			ELSE
 				IF ARCH_TYPE EQ ARCH_CPQ
 	CALL	CPQ_VID_KEY					; Ctrl+Alt+, or Ctrl+Alt+. ?
@@ -8622,7 +8674,7 @@ INT_KB_NOT_ICNS:
 	JZ	INT_KB_NOT_ICNS_1				; jump if not
 			IF KB_EXT EQ 1
 	CALL	INT_EKB_CTLALT				; handle ext. ctrl+alt KB flags
-				IF EKB_CA_HOLD EQ 1
+				IF EKB_CA_HOLD EQ 1 AND EKB_CA_BRK_BOTH EQ 0
 	JC	INT_KB_DONE_3				; other side still held, keep
 								; ctrl/alt bits in KB_FLAGS1
 				ENDIF
@@ -14588,6 +14640,23 @@ EKB_INT_16 ENDP
 ;----------------------------------------------------------------------------;
 			ASSUME DS:_BDA
 INT_EKB_CTLALT PROC
+			IF EKB_CA_BRK_BOTH EQ 1
+;----------------------------------------------------------------------------;
+; A break clears both left and right flags. Some AT2XT firmware (NuXT v2.0)
+; send only a single E0 for the Windows keys, so the next left Ctrl/Alt make
+; is seen as right and its break (no E0), which is "bad". This is only a
+; workaround.
+;
+	TEST	AH, AH				; is a break code?
+	JNS	INT_EKB_CTLALT_RL			; if not, set left or right flag
+	NOT	AL					; AL = NOT KERC/KERA mask
+	AND	_EKB_FLAGS1, AL			; clear right key flag(s)
+	SAR	AL, 1					; shift into KB_FLAGS2 positions
+	SAR	AL, 1					;  (K2LC/K2LA), keep upper bits set
+	AND	[SI], AL				; clear left key flag(s), CF=0
+	RET
+INT_EKB_CTLALT_RL:
+			ENDIF
 ;----------------------------------------------------------------------------;
 ; Assume right side ctrl/alt key (KERC/KERA are same position as K1CT/K1AL)
 ;
@@ -14609,6 +14678,7 @@ INT_EKB_CTLALT PROC
 			ENDIF
 INT_EKB_CTLALT_MAKE:
 	OR	[DI], AL				; set key flag(s) (assume key pressed)
+			IF EKB_CA_BRK_BOTH EQ 0
 	TEST	AH, AH				; is a make code?
 	JNS	INT_EKB_CTLALT_DONE		; if so, done
 	XOR	[DI], AL				; break key - clear flag(s) (key released)
@@ -14631,6 +14701,7 @@ INT_EKB_CTLALT_MAKE:
 	STC						; return with CF=1 - Do not clear KB_FLAGS1
 							;  flag (either left or right still held)
 			ENDIF				; /EKB_CA_HOLD EQ 1
+			ENDIF				; /EKB_CA_BRK_BOTH EQ 0
 
 INT_EKB_CTLALT_DONE:
 	RET
