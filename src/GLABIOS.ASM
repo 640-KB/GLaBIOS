@@ -6911,8 +6911,7 @@ CAS_CRC_ADD ENDP
 ; Defined as a macro to enable it to be relocated for some builds without
 ; duplicating code.
 ;----------------------------------------------------------------------------;
-EKB_INT_16_2_CODE MACRO
-EKB_INT_16_2 PROC
+KB_PUT_BUFFER_CODE MACRO
 
 ;----------------------------------------------------------------------------;
 ; KB_PUT_BUFFER: Put key codes into KB buffer
@@ -6949,6 +6948,19 @@ KB_PUT_BUFFER_DONE:
 	POP	SI
 	RET
 KB_PUT_BUFFER ENDP
+		ENDM
+
+;----------------------------------------------------------------------------;
+; Relocate KB_PUT_BUFFER for V20 8K builds to INT_12.
+;
+KB_PUT_BUF_RELOC = (CPU_TYPE EQ CPU_V20) AND (ROM_SIZE_K LE 8)
+
+EKB_INT_16_2_CODE MACRO
+EKB_INT_16_2 PROC
+
+			IF KB_PUT_BUF_RELOC EQ 0
+	KB_PUT_BUFFER_CODE			; KB_PUT_BUFFER PROC (see macro)
+			ENDIF
 
 			IF EKB_INT_SR EQ 1
 ;----------------------------------------------------------------------------;
@@ -8023,6 +8035,19 @@ BYTES_HERE	INT_09
 ; - If Ctrl-Break is pressed, call INT 1Bh
 ; - Handle any special, non-standard translations
 ; - Translate printable chars to their ASCII/CP-437 value
+; - Call INT 15h AH=4Fh keyboard intercept first (if EKB_INT_15). Drop
+;	the key if the caller returns CF=0
+; - If the buffer is full or overrun (FFh), meep and drop the key
+; - Alt + keypad digits: accumulate the ASCII value in KB_ALT and
+;	return as a key when Alt is released
+; - Ctrl-Alt-Del: send EOI, set the warm boot flag (if BOOT_TEMP_WARM)
+;	and reboot
+; - Ctrl-Break: clear the buffer, set BIOS_BREAK bit 7, call INT 1Bh
+;	and store 0000h
+; - EOI before anything that takes time or CALLs (Pause, INT 05h,
+;	turbo toggle meeps) so IRQ1 is not blocked and key ups aren't lost
+; - Send EOI before IRET on every other exit
+; - Ctrl-Alt-{TURBO_TOGGLE_KEY} toggles CPU speed (if IS_TURBO)
 ;
 ; In short, it needs to do this:
 ;    https://stanislavs.org/helppc/scan_codes.html
@@ -8047,18 +8072,7 @@ _KB_BUF_EN	EQU	WORD PTR [SI][KB_BUF_EN-KB_FLAGS2]
 INT_09 PROC
 			ASSUME DS:_BDA, ES:BIOS
 	PUSH	AX						; save AX first
-		IF KB_EXT EQ 1
 	CALL	KB_READ_SCAN				; read scan code from PPI
-		ELSE
-	IN	AL, PPI_A 					; read scan code from PPI Port A
-	MOV	AH, AL					; save scan code to AH
-	IN	AL, PPI_B 					; read Control Port B
-	PUSH	AX						; save status, and I/O delay
-	OR	AL, MASK PBKB				; set clear keyboard bit
-	OUT	PPI_B, AL 					; write to Control Port B
-	POP	AX						; restore status, and I/O delay
-	OUT	PPI_B, AL 					; write to Control Port B
-		ENDIF
 	STI							; enable interrupts
 	CLD							; string functions increment
 			IF CPU_TYPE EQ CPU_V20
@@ -8070,7 +8084,7 @@ INT_09 PROC
 	MOV	CX, SEG _BDA 				; CX = BIOS Data Area, CH = 0
 	MOV	DS, CX					; DS = BIOS Data Area
 			IF KB_EXT EQ 0
-	PUSH	CS					; ES = BIOS code segment
+	PUSH	CS						; ES = BIOS code segment
 	POP	ES
 			ELSE
 	MOV	DX, CS					; ES = BIOS code segment
@@ -12621,28 +12635,28 @@ SPACE PROC
 	JMP	SHORT OUT_CHAR
 SPACE ENDP
 
-			IF KB_EXT EQ 1
-;----------------------------------------------------------------------------;
-; INT 16H Extended KB helper functions [1/2]
-;----------------------------------------------------------------------------;
-EKB_INT_16_1 PROC
-
 ;----------------------------------------------------------------------------;
 ; Read keyboard scan code from PPI
 ; Output: AH = scan code
 ; Size: 15 bytes
 ;----------------------------------------------------------------------------;
 KB_READ_SCAN PROC
-	IN	AL, PPI_A 					; read scan code from PPI Port A
-	MOV	AH, AL					; save scan code to AH
-	IN	AL, PPI_B 					; read Control Port B
-	PUSH	AX						; save status, and I/O delay
-	OR	AL, MASK PBKB				; set clear keyboard bit
-	OUT	PPI_B, AL 					; write to Control Port B
-	POP	AX						; restore status, and I/O delay
-	OUT	PPI_B, AL 					; write to Control Port B
+	IN	AL, PPI_A 			; read scan code from PPI Port A
+	MOV	AH, AL			; save scan code to AH
+	IN	AL, PPI_B 			; read Control Port B
+	PUSH	AX				; save status, and I/O delay
+	OR	AL, MASK PBKB		; set clear keyboard bit
+	OUT	PPI_B, AL 			; write to Control Port B
+	POP	AX				; restore status, and I/O delay
+	OUT	PPI_B, AL 			; write to Control Port B
 	RET
 KB_READ_SCAN ENDP
+
+			IF KB_EXT EQ 1
+;----------------------------------------------------------------------------;
+; INT 16H Extended KB helper functions [1/2]
+;----------------------------------------------------------------------------;
+EKB_INT_16_1 PROC
 
 ;----------------------------------------------------------------------------;
 ; KB_KEY_STATUS: Get keystroke status
@@ -12738,6 +12752,14 @@ KB_WAIT_READ_KEY ENDP
 			ENDIF
 
 EKB_INT_16_1 ENDP
+
+			IF KB_PUT_BUF_RELOC
+;----------------------------------------------------------------------------;
+; KB_PUT_BUFFER (relocated for V20 8K builds)
+;
+			ASSUME DS:_BDA
+	KB_PUT_BUFFER_CODE			; KB_PUT_BUFFER PROC (see macro)
+			ENDIF
 			ENDIF			; /IF KB_EXT EQ 1
 
 BYTES_HERE	INT_12
@@ -13829,38 +13851,48 @@ EKB_INT PROC
 ;	ignored by an extended INT 09h
 ; - Flag filter codes for INT 16h to return correct results depending whether
 ;	called from standard AH=0h/1h or extended AH=10h/11h functions
+; - Left Ctrl/Alt in KB_FLAGS2, right Ctrl/Alt in EKB_FLAGS1,
+;	KB_FLAGS1 Ctrl/Alt stay set while either side is held (if EKB_CA_HOLD)
+; - Clear a pending E0 on every handled key (so it never applies to the next scan code)
 ;----------------------------------------------------------------------------;
 ; Possible Actions:
 ;
-; 1. EKB_INT_PASS: Do nothing, clear E0/E1 flags and pass back to standard INT 09h
-;	- Not an extended key or not handled by EKB_INT_09
-;	- Extended scan code is same output for AH=10h as standard AH=00h
-;	- Alt+Del (including ctrl-alt-delete)
+; 1. EKB_INT_PASS: Return to standard INT 09h, E0 still pending
+;	- Not an extended key, or same for AH=10h as for AH=00h
+;	- Right Ctrl/Alt (left/right flags set by E0)
+;	- Ctrl+Alt+Del, keypad Alt+Del
 ;	- Keypad * and extended keyboard not detected
-;	- Invalid scan codes out of range (>= 55h)
-; 2. *EKB_INT_PASS: Modify scan code or flags, clear E0/E1 flags and pass back to standard INT 09h
-;	- Right Alt/Ctrl flags (so standard flags can be applied)
-; 3. EKB_INT_EXIT: Handle key, no buffer store, DO NOT clear E0/E1 flags and exit INT 09h
-;	- Scan code is E0 or E1
-;	- SysRq
-;	- Buffer full meep
-;	- Pause (handled by standard INT 09h)
-; 3A. EKB_INT_EXIT_CLR_E0: Same as 3 but clear E0/E1 BDA flags
-;	- Print Screen
-;	- Fake shifts
-; 4. EKB_INT_PUT_BUFFER: Modify scan code, clear E0/E1 flags, store into buffer and end INT 09h
+;	- Ctrl + 101-key PrtSc, extended Break (E0 46), dedicated Pause (E1 1D 45)
+;	- Ctrl + dedicated edit keys not in EKB_CTRL_SCAN_TBL
+;	- Insert break
+; 2. EKB_INT_EXIT_NO_CLR_E0 / EKB_INT_EXIT_POP_EOI: No buffer store, EOI,
+;	don't clear E0/E1
+;	- Scan code is E0 or E1 prefix
+;	- SysRq repeat (SysRq itself sends EOI in EKB_INT_SYSRQ, exits no EOI)
+; 3. EKB_INT_EXIT_CLR_E0 (EKB_INT_EXIT, EKB_INT_EXIT_NO_BX): Discard key,
+;	clear E0, EOI
+;	- "Fake shifts" (E0 2A, E0 AA, E0 36, E0 B6)
+;	- Ctrl-NumLock or standard Ctrl-ScrollLock on an extended keyboard
+;	- Invalid scan codes (>= 55h)
+;	- Key intercepted by INT 15h AH=4Fh
+; 3A. KB_INT_PRTSC: 101-key Print Screen - EOI, clear E0/E1, call INT 05h
+; 4. EKB_INT_PUT_BUFFER: Store into buffer, end Pause if keypress (and drop it),
+;	meep if buffer full, clear E0
+;	- Keypad * on a 101-key keyboard, no Ctrl
+; 5. EKB_INT_PUT_BUFFER_AL_E0: AL = E0h (INT 16h AH=00h returns AL=00h,
+;	AH=10h returns AL=E0h)
+;	- Dedicated edit keys, no Ctrl/Alt: 47h-49h, 4Bh, 4Dh, 4Fh-53h
+;	- Ctrl + dedicated Ins, Del, Up, Down
+; 6. EKB_INT_PUT_BUFFER_AL_F0: AL = F0h (skipped by AH=00h, AL=00h on AH=10h)
+;	- Ctrl + standard keys
+;	- Alt+Backspace, Alt+Tab (A5h), Alt + * / PrtSc
+;	- Ctrl/Alt + keypad / (95h/A4h), Alt + keypad Enter (A6h)
+; 7. EKB_INT_PUT_BUFFER_AL_0: AL = 00h
 ;	- F11/F12
-;	- Break
-; 5. EKB_INT_PUT_BUFFER_AL_E0: Replace AL with E0, clear E0/E1 flags, store in buffer and end INT 09h
-;	- Signify INT 16h return AL=00 on standard (00h) and AL=E0 extended (10h)
-;	- Dedicated Ins/Del/Home/etc keys: 47h, 48h, 49h, 4Bh, 4Dh, 4Fh, 50h, 51h, 52h, 53h
-; 6. EKB_INT_PUT_BUFFER_AL_F0: Replace AL with F0, clear E0/E1 flags, store in buffer and end INT 09h
-;	- Signify INT 16h ignore on standard (00h) and AL=00 extended (10h)
-;	- Some CTRL-Skip chars
-; 7. EKB_INT_PUT_BUFFER_AL_0: Store AH in buffer, AL = 00h, clear E0/E1 flags and end INT 09h
-;	- Handle extended keys (dedicated Insert, Home, keypad *, arrows, etc)
-; 8. EKB_INT_PUT_BUFFER_AH_E0: Store AL in buffer, AH = 0E0h, clear E0/E1 flags and end INT 09h
-;	- Special case for KP Slash and Enter handled in INT 16h
+;	- Alt + dedicated edit keys
+;	- Ctrl + keypad *
+; 8. EKB_INT_PUT_BUFFER_AH_E0: AH = E0h
+;	- Keypad / and Enter, Ctrl + keypad Enter (0Ah)
 ;----------------------------------------------------------------------------;
 EKB_INT_09 PROC
 			ASSUME DS:_BDA, ES:BIOS
@@ -13892,7 +13924,7 @@ EKB_INT_CHECK_E1:
 	XOR	BL, MASK KEE1			; toggle E1 extended key detected flag
 
 ;----------------------------------------------------------------------------;
-; EXIT 3: Complete - skip standard INT 09h, DO NOT clear E0 flags, no buffer
+; EXIT 2: Complete - skip standard INT 09h, DO NOT clear E0 flags, no buffer
 ; store, exit ISR
 ;
 EKB_INT_EXIT_NO_CLR_E0:
@@ -14151,7 +14183,7 @@ EKB_INT_EXT_SC:
 							; fall through for standard INT 09h
 
 ;----------------------------------------------------------------------------;
-; EXIT 1 or 2: Key is not handled by Extended keyboard BIOS or nothing left to do.
+; EXIT 1: Key is not handled by Extended keyboard BIOS or nothing left to do.
 ; Clear E0/E1 flags and return to standard ISR.
 ;----------------------------------------------------------------------------;
 EKB_INT_PASS:
@@ -14169,7 +14201,7 @@ EKB_CHK_FAKE_SHIFTS:
 	JNE	EKB_INT_EXT_SC_2			; continue to check more E0's
 
 ;----------------------------------------------------------------------------;
-; EXIT 3A: Clear E0/E1, discard scan code, EOI and exit ISR
+; EXIT 3: Clear E0, discard scan code, EOI and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_EXIT_CLR_E0:				; cleared by INT_KB_DONE
 EKB_INT_EXIT:
