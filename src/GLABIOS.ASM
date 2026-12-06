@@ -459,6 +459,7 @@ ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
 KB_EXT		=	1			; Extended Keyboard support
 KB_RESET_TWICE	=	1			; Enabled for Model M XT (1390120)
+;FDC_ENABLE		=	0
 	ENDIF
 	ENDIF
 
@@ -484,6 +485,7 @@ TURBO_KB_EOI	=	0			; disable (not enough ROM space)
 RAM_DIGITS		=	4			; display RAM as four digits
 		ENDIF
 		IF KB_EXT EQ 1
+;ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 		IF EKB_INT_15_CONF EQ 1 AND CPU_TYPE EQ CPU_8088 
 INT_10_EXP_GFX	=	0			; disable (not enough ROM space for now)
 		ENDIF
@@ -544,10 +546,13 @@ POST_TEST_PIT_1	=	0			; FE2010A chipset cannot read timer 1
 SW1_FLP		=	01b			; SW1 5/6 Max # of floppy drives (0-1)
 FD_AUTO_DETECT	=	1			; must auto-detect # of floppy drives
 BASIC_ROM		=	0			; can be disabled to free code space
-	IF BASIC_ROM EQ 1				; if BASIC enabled, PIC tests are
+		IF BASIC_ROM EQ 1			; if BASIC enabled, PIC tests are
 POST_TEST_PIC_REG =	0			;  disabled to fit available code space
 POST_TEST_PIC_INT =	0			; Since PIC is integrated on FE2010A
-	ENDIF						;  these tests may be unnecessary
+		ENDIF					;  these tests may be unnecessary
+		IF KB_EXT EQ 1
+ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
+		ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_M88
 ;----------------------------------------------------------------------------;
@@ -815,7 +820,7 @@ EKB_EXT_CHK		=	1			; set BDA extended keyboard flags
 FD_TRACK_RELO	=	1			; always relocate FD_TRACK in BDA
 KB_BUF_BDA		=	1			; always use BDA for KB buffer ptr
 		IF ARCH_TYPE NE ARCH_5150
-ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
+;ARCH_ID		=	0FBH			; upgrade machine byte if extended KB
 		ENDIF					;  and not 5150
 
 ;----------------------------------------------------------------------------;
@@ -3766,7 +3771,7 @@ COLD_INIT PROC
 ;----------------------------------------------------------------------------;
 ; V40 Compatibility Register Setup
 ;----------------------------------------------------------------------------;
-; Contributed by @Hak Foo
+; Based on contribution by @Hak Foo
 ;----------------------------------------------------------------------------;
 SETUP_V40 PROC
 	CLD					; direction forward
@@ -5024,8 +5029,7 @@ TOGGLE_TURBO PROC
 ; If port 90 == 1, send 2 (0010b) Normal -> Turbo
 ; If port 90 == 0, send 3 (0011b) Turbo -> Normal
 ;
-; Input: AL = port 90h read (from INT_KB_TOGGLE_TURBO)
-;
+	IN	AL, TD_TURBO			; read current state
 	CMP	AL, MASK TDSS			; is 1 or 0?
 	JA	TOGGLE_TURBO_DONE			; exit if register not valid
 	JZ	TOGGLE_TURBO_TD_1			; jump if 1 (currently Normal)
@@ -5042,8 +5046,7 @@ TOGGLE_TURBO_TD_1:
 ; speed is not readable. XOR software-controlled speed bit (D11SS) with speed
 ; flag big (D11SF) and flip.
 ;
-; Input: AL = port 90h read (from INT_KB_TOGGLE_TURBO)
-;
+	IN	AL, N3_CTRL
 	OR 	AL, MASK D11SX			; set speed bit
 	MOV	AH, AL				; save state bit
 	SHR	AH, 1					; shift to low bit
