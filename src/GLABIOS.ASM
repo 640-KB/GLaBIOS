@@ -270,6 +270,11 @@ FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
 KB_HLT_WAIT		=	1		; Halt CPU during KB wait
 KB_BUF_BDA		=	0		; 1=use BDA KB buffer ptrs (40:80-83)
 						;   0=static offsets (-3 bytes)
+	IF CPU_TYPE EQ CPU_V20
+KB_PAUSE_BRK	=	1		; Ctrl-Break during Pause only ends Pause
+	ELSE					;   (no INT 1Bh) (+5 bytes)
+KB_PAUSE_BRK	=	0		; disable on 8088 (not enough ROM space)
+	ENDIF
 INT_19_BOOT_HD	=	0		; Try IPL to floppy then hard drive (80h)
 MBR_CHECK		=	0		; Verify magic number of DOS MBR at boot
 						;   note: DOS 1.0 does not use MBR, so
@@ -313,6 +318,8 @@ ROM_SCAN_IMR	=	2		; IMR after each option ROM init: 0=leave
 FEATURE_BYTES	=	1		; include build options in build binary
 EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
+EKB_ASSUME_EXT	=	0		; assume 101-key KB at POST (KB_EXT, no EAh)
+						;  enable if always using AT2XT
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_15_CONF	=	1		; handle INT 15, C0H System Config
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
@@ -427,6 +434,7 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
+KB_PAUSE_BRK	=	1			; OEM behavior
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -443,6 +451,7 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -549,12 +558,13 @@ CGA_SNOW_REMOVE	=	0			; disable snow removal
 FE_CPU_CFG		=	FE_SPD_HI		; boot to 9.54 MHz, 2 RAM WS
 FE_3_SPD		=	1			; toggle three speeds
 INT_10_SCR_REG	=	0			; clobber CX and DX on INT 10h scroll
-EKB_INT_SR		=	0			; NuXT's KBC doesn't implement SysRq
-EKB_CA_BRK_BOTH	=	1			; Workaround for some buggy AT2XT
-							;  firmware that sends only E0 for
-							;  104 (Win/Menu) keys.
+EKB_INT_SR		=	0			; NuXT's AT2XT doesn't implement SysRq
+EKB_ASSUME_EXT	=	1			; NuXT's AT2XT sends AAh (not EAh) on reset
+EKB_CA_BRK_BOTH	=	1			; Workaround for NuXT's AT2XT that sends
+							;  only E0 for Win keys.
 POST_OPT_ROM_END	=	0F800H		; don't show bundled opt ROMs on POST
 KB_RESET_TWICE	=	0			; nothing good can come of this
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 	ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_WILDCARD
@@ -605,6 +615,7 @@ INIT_V40		=	1			; Init V40 config registers
 POST_ERR_WAIT	=	0			; 0=only warn POST errors (since DMA
 							;   and FDC are optional)
 INT_19_BOOT_HD	=	1			; Try IPL to floppy then HD
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 	ENDIF
 
 	IF ARCH_TYPE EQ ARCH_LASER
@@ -634,6 +645,7 @@ INIT_AT_KBC		=	1			; init AT type KB controller
 KB_FILTER_SC	=	1			; Filter KB make/break code >= 70h
 SW1_VID		=	10b			; SW1 5/6 ON/OFF Video Type CGA 80
 TURBO_TYPE		=	TURBO_NONE		; disable Turbo features
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 			IF FDC_ENABLE EQ 1
 SW1_FLP		=	01b			; SW1 7/8 Max # of floppy drives (0-3)
 FD_AUTO_DETECT	=	1			; auto-detect number of floppy drives
@@ -669,6 +681,7 @@ RAM_PARITY		=	0			; disable memory parity/IO check
 
 TURBO_TYPE		=	TURBO_NONE		; disable Turbo features
 MAX_RAM_AUTO	=	1			; select max RAM from video switch
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 
 	IF ARCH_SUB_TYPE EQ ARCH_MIST
 ;----------------------------------------------------------------------------;
@@ -690,6 +703,7 @@ CGA_SNOW_REMOVE	=	0			; disable CGA snow removal
 RAM_TEST_LONG	=	0			; disable long RAM test
 OEM_FONT		=	1			; use OEM style font
 KB_EXT		=	0			; not implemented
+KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 MARTY_FAST_BOOT	=	0			; faster boot
 		IF ARCH_TYPE EQ ARCH_TURBO
 ;TURBO_TYPE		=	TURBO_STD		; use high = turbo
@@ -729,7 +743,7 @@ TURBO_TYPE		=	TURBO_STD		; use inverse so toggle sets speed
 ;MAX_RAM 		=	MAX_RAM_MDA		; if using integrated MDA
 	ENDIF
 
-	IF ARCH_TYPE EQ 5150 AND ARCH_SUB_TYPE EQ ARCH_AMSTRAD
+	IF ARCH_TYPE EQ ARCH_5150 AND ARCH_SUB_TYPE EQ ARCH_AMSTRAD
 ;----------------------------------------------------------------------------;
 ; Amstrad PC1640 (5150 PPI compatible, no DIP switches) (ARCH_TYPE ARCH_5150)
 ; https://www.seasip.info/AmstradXT/1640tech/
@@ -1565,7 +1579,8 @@ KBFLAGS2 RECORD	K2IN:1,K2CL:1,K2NL:1,K2SL:1,K2PA:1,K2SQ:1,K2LA:1,K2LC:1
 ;----------------------------------------------------------------------------;
 ;          84218421
 ; 	    |7 	    	- KERD	read ID in process
-; 	    | 6 	    	- KEFI	last char was first ID char
+; 	    | 6 	    	- KEFI	last char was first ID char (AT) /
+; 	    					  Pause/Break/PrtSc bit (if EKB_ASSUME_EXT)
 ; 	    |  5	    	- KENL	force num-lock if Rd ID & KBX
 ; 	    |   4    	- KEEN	101/102 enhanced keyboard installed
 ; 	    |    3   	- KERA	right ALT key depressed
@@ -1574,6 +1589,21 @@ KBFLAGS2 RECORD	K2IN:1,K2CL:1,K2NL:1,K2SL:1,K2PA:1,K2SQ:1,K2LA:1,K2LC:1
 ; 	    |       0	- KEE1	last code was the E1 hidden code
 ;----------------------------------------------------------------------------;
 KBFLAGS3 RECORD	KERD:1,KEFI:1,KENL:1,KEEN:1,KERA:1,KERC:1,KEE0:1,KEE1:1
+
+;----------------------------------------------------------------------------;
+; KEEN is the standard bit that tells software/DOS that a 101-key keyboard is
+; present/detected. KB_EKB_SEEN is set only when one is actually detected
+; (first E0/E1 code or EAh reset byte) and selects the 101-key behavior for
+; Ctrl+NumLock, Ctrl+ScrollLock and Shift+PrtSc. It aliases KEEN unless
+; EKB_ASSUME_EXT - in which case KEEN is set at POST and KB_EKB_SEEN instead
+; aliases KEFI (otherwise unused on XTs), so 83/84-key keyboards still
+; Pause/Break/PrtSc as expected.
+;
+	IF EKB_ASSUME_EXT EQ 1
+KB_EKB_SEEN	=	MASK KEFI		; KEFI selects 101-key behavior for the 3 cases
+	ELSE
+KB_EKB_SEEN	=	MASK KEEN		; KEEN used for both (standard behavior)
+	ENDIF
 
 ;----------------------------------------------------------------------------;
 ; 40:97	Keyboard LED flags
@@ -3683,7 +3713,7 @@ INT_KB_CTRL_ALT_DEL:
 	MOV	AL, EOI 				; End of Interrupt OCW
 	OUT	INT_P0, AL				; write EOI to port 0
 			IF KB_EXT EQ 1
-	AND	__EKB_FLAGS1, MASK KEEN		; clear all except ext KB flag
+	AND	__EKB_FLAGS1, MASK KEEN OR KB_EKB_SEEN ; clear all except ext KB flags
 			ENDIF
 			IF REBOOT_BEEP EQ 1
 	CALL	BEEP					; BEEP on ctrl-alt-del
@@ -4250,9 +4280,16 @@ BASE_RAM_TEST:
 	MOV	SI, OFFSET WARM_FLAG_ABS	; SI = warm boot flag offset
 	MOV	DX, _B_WARM_FLAG			; save warm boot flag
 			IF EKB_EXT_CHK EQ 1
+				IF EKB_ASSUME_EXT EQ 1
+	MOV	BH, MASK KEEN			; always flag 101-key KB (AT2XT only sends AAh)
+	CMP	_B_EKB_FLAGS1, MASK KEEN OR KB_EKB_SEEN	; was a 101-key KB detected?
+	JNE	EKB_EXT_CHK_1			; if not (or cold boot), leave KB_EKB_SEEN clear
+	MOV	BH, MASK KEEN OR KB_EKB_SEEN	; otherwise keep it across warm boot
+				ELSE
 	CMP	_B_EKB_FLAGS1, MASK KEEN	; is a valid KB flag byte for ext?
 	JNE	EKB_EXT_CHK_1			; if not, leave EKB flag (BH) clear
 	MOV	BH, MASK KEEN			; otherwise set EKB flag
+				ENDIF
 EKB_EXT_CHK_1:
 			ENDIF
 	CALL_NS  MEM_CHECK			; clear memory and parity bits
@@ -5749,7 +5786,7 @@ DMA_STATUS_OK:
 	OUT	INT_IMR, AL 			; send to A1 (Port 1)
 
 ;----------------------------------------------------------------------------;
-; Enable keyboard (before option ROMs, as IBM XT)
+; Enable keyboard (before option ROMs)
 ;
 	IN	AL, PPI_B 				; AL = PB0 flags
 			IF KB_RESET EQ 1 AND KB_RESET_TWICE EQ 1
@@ -8023,7 +8060,7 @@ INT_09_POST PROC
 ;
 	CMP	AL, 0EAH				; is extended KB power-on byte?
 	JNE	EKB_EXT_CHK_DONE
-	MOV	EKB_FLAGS1_ABS, MASK KEEN	; set BDA ext KB flag
+	MOV	EKB_FLAGS1_ABS, MASK KEEN OR KB_EKB_SEEN ; set BDA ext KB flags
 EKB_EXT_CHK_DONE:
 				ENDIF
 	AND	AL, NOT 0EAH XOR 0AAH		; transform EAh -> AAh
@@ -8174,13 +8211,8 @@ INT_09 PROC
 	PUSHX	DS, ES					; save segment registers
 	MOV	CX, SEG _BDA 				; CX = BIOS Data Area, CH = 0
 	MOV	DS, CX					; DS = BIOS Data Area
-			IF KB_EXT EQ 0
 	PUSH	CS						; ES = BIOS code segment
 	POP	ES
-			ELSE
-	MOV	DX, CS					; ES = BIOS code segment
-	MOV	ES, DX
-			ENDIF
 	MOV	AL, AH					; AL = original scan code
 	MOV	SI, OFFSET KB_FLAGS2			; SI = KB_FLAGS2
 			IF KB_EXT EQ 1
@@ -8189,7 +8221,11 @@ INT_09 PROC
 			ENDIF
 			ENDIF
 	CMP	AL, 0FFH 					; check for Detection Error/Overrun
+			IF KB_EXT EQ 0 AND KB_PAUSE_BRK EQ 1 ; short jump workaround
+	JE	INT_KB_MEEP_DONE_1			; if overrun, meep and exit
+			ELSE
 	JE	INT_KB_MEEP_DONE				; if overrun, meep and exit
+			ENDIF
 
 	MOV	DX, _KB_FLAGS				; DL=KB_FLAGS1, DH=KB_FLAGS2
 
@@ -8243,11 +8279,19 @@ KB_INT_CHECK_FN_KEY_DONE:				; not a function key
 	JNE	INT_KB_CHECK_CTRL_NUM			; jump if not Break
 
 INT_KB_CTRL_BREAK:
+			IF KB_PAUSE_BRK EQ 1
+	TEST	DH, MASK K2PA				; in Pause?
+	JNZ	KB_INT_PUT_BUFFER_2			; if so, just end Pause (as OEM)
+			ENDIF
 	CALL	KB_BUF_CLEAR				; clear keyboard buffer
 	MOV	_KB_BIOS_BK, KBBRK <1>			; BIOS break flag
 	INT	1BH						; call BIOS Break handler
 	XOR	AX, AX					; Break key scan/ascii = 0000
 	JMP	SHORT KB_INT_PUT_BUFFER_2
+			IF KB_EXT EQ 0 AND KB_PAUSE_BRK EQ 1
+INT_KB_MEEP_DONE_1:					; fit short jump above
+	JMP	SHORT INT_KB_MEEP_DONE
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Is Ctrl-NumLock (Pause)?
@@ -14021,7 +14065,7 @@ EKB_INT_09 PROC
 ;
 	CMP	AL, EKB_SC_E0			; is extended scan code?
 	JNE	EKB_INT_CHECK_E1
-	OR	BL, MASK KEE0 OR MASK KEEN	; set E0 extended key detected flag
+	OR	BL, MASK KEE0 OR MASK KEEN OR KB_EKB_SEEN ; set E0, ext KB detected
 	JMP	SHORT EKB_INT_EXIT_NO_CLR_E0	; exit with no store in buffer
 
 ;----------------------------------------------------------------------------;
@@ -14033,7 +14077,7 @@ EKB_INT_09 PROC
 EKB_INT_CHECK_E1:
 	CMP	AL, EKB_SC_E1			; is extended scan code?
 	JNE	EKB_INT_CHECK_FN_KEY
-	OR	BL, MASK KEEN			; set extended key detected flag
+	OR	BL, MASK KEEN OR KB_EKB_SEEN	; set extended key detected flags
 	XOR	BL, MASK KEE1			; toggle E1 extended key detected flag
 
 ;----------------------------------------------------------------------------;
@@ -14136,7 +14180,7 @@ EXT_INT_KEY_STAR:
 	TEST	DL, MASK K1AL			; is Alt?
 	JNZ	EKB_INT_PUT_BUFFER_AL_F0	; exit with AL=F0
 
-	TEST	BL, MASK KEEN			; is an extended keyboard?
+	TEST	BL, KB_EKB_SEEN			; is an extended keyboard (detected)?
 	JZ	EKB_INT_PASS			; not extended, pass back to INT 9h
 
 	TEST	BL, MASK KEE0			; extended keystroke?
@@ -14154,7 +14198,7 @@ EKB_INT_CTRL_ONLY_2:
 ;----------------------------------------------------------------------------;
 ; Only Ctrl is held - continue checking for extended or standard Pause/Break.
 ;
-	TEST	BL, MASK KEEN			; is an extended keyboard?
+	TEST	BL, KB_EKB_SEEN			; is an extended keyboard (detected)?
 	JZ	EKB_INT_NOT_EXT_SLNL		; continue onward if standard
 
 ;----------------------------------------------------------------------------;
