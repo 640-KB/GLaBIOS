@@ -324,6 +324,7 @@ KB_CTLALT_CS	=	0		; clear/set (not toggle) ctrl/alt flags (if NOT KB_EXT)
 KB_RESET		=	1		; reset keyboard on POST: 1=always, 2=cold
 						;  boot only, 0=never (may not work w/all KBs)
 KB_RESET_WAIT_MS	=	1000		; max wait for KB reset (ms), 0=CPU loop
+KB_RESET_TWICE	=	1		; hold KB clock low after reset byte to reset twice
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -426,22 +427,6 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
-
-		IF ARCH_SUB_TYPE EQ ARCH_AMSTRAD
-;----------------------------------------------------------------------------;
-; Amstrad PC1640 (5150 PPI compatible, no DIP switches)
-; https://www.seasip.info/AmstradXT/1640tech/
-;
-SW1_FLP		=	01b			; always 2 floppies
-SW1_VID		=	00b			; always off-off (integrated EGA)
-CASSETTE		=	0			; disable INT 13h cassette
-DETECT_EXP		=	0			; disable Expansion Unit
-KB_CTLALT_CS	=	0			; OEM behavior
-KB_KEY_BUF_EMPTY	=	0			; OEM behavior
-INT_10_OEM_QUIRKS	=	0			; OEM behavior
-OEM_FONT		=	0			; don't use OEM style font
-POST_OPT_ROM_END	=	0FC00H		; don't show bundled opt ROMs on POST
-		ENDIF
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -462,6 +447,7 @@ ROM_SCAN_IMR	=	0			; OEM behavior
 ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
 KB_EXT		=	1			; Extended Keyboard support
+KB_RESET_TWICE	=	1			; Enabled for Model M XT (1390120)
 	ENDIF
 	ENDIF
 
@@ -477,10 +463,12 @@ TURBO_TYPE		=	TURBO_REV		; always use Reverse
 TURBO_SWITCH	=	1			; boot under hardware Turbo control
 TD_WS_SETUP		=	0			; set 0 WS register on boot (+9 bytes)
 TD_UPMEM		=	1			; clear and display upper memory bank
-MEEP_PIT		=	0			; disable (not enough ROM space)
+		IF CPU_TYPE NE CPU_V20
+MEEP_PIT		=	0			; disable on 8088 (not enough ROM space)
+DETECT_GAM		=	0			; disable on 8088 (not enough ROM space)
+		ENDIF
 TURBO_KB_EOI	=	0			; disable (not enough ROM space)
 ;UNSAFE_REFRESH	=	1			; not always stable on ST-12
-DETECT_GAM		=	0			; disable (not enough ROM space)
 		IF TD_UPMEM EQ 1
 RAM_DIGITS		=	4			; display RAM as four digits
 		ENDIF
@@ -501,7 +489,6 @@ TD_WS_SETUP		=	1			; set wait state register on boot
 UNSAFE_REFRESH	=	1			; go big or go home
 N3_UMA		=	1			; enable UMA bank (E000) on boot
 IPL_SW_FDC		=	0			; match Nest user manual IPL switch
-DETECT_GAM		=	0			; disable (not enough ROM space)
 	ENDIF						; /IF ARCH_SUB_TYPE EQ ARCH_NEST
 	ENDIF						; /IF ARCH_TYPE EQ ARCH_TD3300
 
@@ -510,7 +497,9 @@ DETECT_GAM		=	0			; disable (not enough ROM space)
 ; Configuration for UM82C088
 ;
 IPL_SW_FDC		=	1			; Use IPL SW1 for drive count
-MEEP_PIT		=	0			; disable (not enough ROM space)
+		IF CPU_TYPE NE CPU_V20
+MEEP_PIT		=	0			; disable on 8088 (not enough ROM space)
+		ENDIF
 BASIC_ROM		= 	0			; disable to free code space
 		IF BASIC_ROM EQ 1			; if BASIC enabled, disable
 POST_TEST_PIC_REG	=	0			;  unnecessary tests to free code
@@ -564,7 +553,8 @@ EKB_INT_SR		=	0			; NuXT's KBC doesn't implement SysRq
 EKB_CA_BRK_BOTH	=	1			; Workaround for some buggy AT2XT
 							;  firmware that sends only E0 for
 							;  104 (Win/Menu) keys.
-;POST_OPT_ROM_END	=	0F800H		; don't show bundled opt ROMs on POST
+POST_OPT_ROM_END	=	0F800H		; don't show bundled opt ROMs on POST
+KB_RESET_TWICE	=	0			; nothing good can come of this
 	ENDIF
 
 	IF ARCH_SUB_TYPE EQ ARCH_WILDCARD
@@ -737,6 +727,23 @@ FDC_ENABLE		=	0			; disable INT 13h floppy support
 BASIC_ROM		=	0			; disable to free code space
 TURBO_TYPE		=	TURBO_STD		; use inverse so toggle sets speed
 ;MAX_RAM 		=	MAX_RAM_MDA		; if using integrated MDA
+	ENDIF
+
+	IF ARCH_TYPE EQ 5150 AND ARCH_SUB_TYPE EQ ARCH_AMSTRAD
+;----------------------------------------------------------------------------;
+; Amstrad PC1640 (5150 PPI compatible, no DIP switches) (ARCH_TYPE ARCH_5150)
+; https://www.seasip.info/AmstradXT/1640tech/
+;
+SW1_FLP		=	01b			; always 2 floppies
+SW1_VID		=	00b			; always off-off (integrated EGA)
+CASSETTE		=	0			; disable INT 13h cassette
+DETECT_EXP		=	0			; disable Expansion Unit
+KB_EXT		=	0			; doesn't support extended KB
+KB_CTLALT_CS	=	0			; clone behavior
+KB_KEY_BUF_EMPTY	=	0			; clone behavior
+INT_10_OEM_QUIRKS	=	0			; clone behavior
+OEM_FONT		=	0			; don't use OEM style font
+POST_OPT_ROM_END	=	0FC00H		; don't show bundled opt ROMs on POST
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -4976,7 +4983,8 @@ TOGGLE_TURBO PROC
 ; If port 90 == 1, send 2 (0010b) Normal -> Turbo
 ; If port 90 == 0, send 3 (0011b) Turbo -> Normal
 ;
-	IN	AL, TD_TURBO			; read current state
+; Input: AL = port 90h read (from INT_KB_TOGGLE_TURBO)
+;
 	CMP	AL, MASK TDSS			; is 1 or 0?
 	JA	TOGGLE_TURBO_DONE			; exit if register not valid
 	JZ	TOGGLE_TURBO_TD_1			; jump if 1 (currently Normal)
@@ -4993,7 +5001,8 @@ TOGGLE_TURBO_TD_1:
 ; speed is not readable. XOR software-controlled speed bit (D11SS) with speed
 ; flag big (D11SF) and flip.
 ;
-	IN	AL, N3_CTRL
+; Input: AL = port 90h read (from INT_KB_TOGGLE_TURBO)
+;
 	OR 	AL, MASK D11SX			; set speed bit
 	MOV	AH, AL				; save state bit
 	SHR	AH, 1					; shift to low bit
@@ -5661,7 +5670,18 @@ KB_HAPPY:
 ; Disable keyboard until option ROM scan
 ;
 	IN	AL, DX
+				IF KB_RESET EQ 1 AND KB_RESET_TWICE EQ 1
+;----------------------------------------------------------------------------;
+; Also hold the clock low until the keyboard is enabled before the option ROM
+; scan, so that the enable is a second keyboard reset. Some 101-key XT
+; keyboards (such as IBM 1390120) reply EAh to the first reset after power-on
+; but send the first key shifted off by 1 bit (code SHL 1 OR 1) unless reset
+; again. The second AAh reply is seen by INT 09h as a harmless key and ignored.
+;
+	XOR	AL, MASK PBKB OR MASK PBKC	; clear KB, hold clock low (PBKB=0, PBKC=1)
+				ELSE
 	OR	AL, MASK PBKB OR MASK PBKC	; keyboard enable clock and clear
+				ENDIF
 	OUT	DX, AL				; send to PPI port B
 	POP	AX					; restore interrupt mask register
 	OUT	INT_IMR, AL
@@ -5732,7 +5752,11 @@ DMA_STATUS_OK:
 ; Enable keyboard (before option ROMs, as IBM XT)
 ;
 	IN	AL, PPI_B 				; AL = PB0 flags
+			IF KB_RESET EQ 1 AND KB_RESET_TWICE EQ 1
+	XOR	AL, MASK PBKB OR MASK PBKC	; enable KB and release clock (PBKB=1, PBKC=0)
+			ELSE
 	AND	AL, NOT MASK PBKB			; keyboard clear LOW (enable KB)
+			ENDIF
 	IO_DELAY_SHORT
 	;NOP
 	OUT	PPI_B, AL				; send to PPI port B
@@ -5741,7 +5765,7 @@ DMA_STATUS_OK:
 ; [28] Option ROM scan for other ROMs (storage, etc)
 ;----------------------------------------------------------------------------;
 	MOV	AX, SEG _OPT_ROM			; start at 0C800H
-	MOV	DI, OPT_ROM_END			; end below 0FE00H
+	MOV	DI, OPT_ROM_END+1 AND 0FF80H	; end below 0FE00H
 	CALL	BIOS_ROM_SCAN			; scan for option ROMs, AL = 0
 
 			IF ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST
@@ -7340,9 +7364,9 @@ INT_14 PROC
 	JA	INT_14_DONE			; > 3? Not valid
 			ENDIF
 	JE 	INT_14_3	 		; = 3 then status
-	CMP	AH, 1				; check remaining functions
-	JA	INT_14_2 			; = 2 then read
-	JE	INT_14_1 			; = 1 then write
+	SHR	AH, 1				; AH=0: ZF+NC, AH=1: ZF+CF, AH=2: NZ
+	JNZ	INT_14_2 			; = 2 then read
+	JC	INT_14_1 			; = 1 then write
 						; = 0 fall through to init
 
 ;----------------------------------------------------------------------------;
@@ -8488,7 +8512,11 @@ KB_INT_IS_PAUSE:
 ;
 INT_KB_ALT PROC
 	TEST	DL, MASK K1CT				; is CTRL currently held?
+			IF IS_TURBO OR ARCH_TYPE EQ ARCH_CPQ
 	JZ	INT_KB_ALT_NO_CTRL			; jump if not
+			ELSE
+	JNZ	INT_KB_ALT_MAYBE_CTRL		; Ctrl+Alt: nothing to do here
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Ctrl+Alt keys are held (before INT_KB_ALT_SKIP)
@@ -8514,8 +8542,8 @@ INT_KB_ALT_AND_CTRL:
 				IF ARCH_TYPE EQ ARCH_CPQ
 	CALL	CPQ_VID_KEY					; Ctrl+Alt+, or Ctrl+Alt+. ?
 	JZ	INT_KB_DONE					; if so, done (discard key)
-				ENDIF
 	JMP	SHORT INT_KB_ALT_MAYBE_CTRL
+				ENDIF
 			ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -9475,9 +9503,7 @@ FDC_SEEK PROC
 ;----------------------------------------------------------------------------;
 ; Check BDA to see if head is already positioned at the destination track.
 ;
-FDC_CHECK_SEEK:
-	XOR	BH, BH
-	MOV	BL, DL				; BX = drive #
+FDC_CHECK_SEEK:					; BX = drive # (from FDC_RECAL)
 	CMP	_FD_TRACK[BX], CH			; compare last track seek to dest
 	JE	FDC_SEEK_DONE			; already on track - nothing to do
 			ENDIF				; end IF FDC_ADV_SEEK
@@ -9539,6 +9565,10 @@ FDC_SEEK ENDP
 ;----------------------------------------------------------------------------;
 FDC_RECAL PROC
 	PUSH	CX
+			IF FDC_ADV_SEEK EQ 1
+	XOR	BH, BH
+	MOV	BL, DL				; BX = drive index (for FDC_SEEK too)
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; FDC_MOTOR_ON: Turn on motor
@@ -9612,8 +9642,7 @@ FDC_DRIVE_STARTED:
 ;----------------------------------------------------------------------------;
 ; Save track 0 to BDA FD_TRACK
 ;
-	XOR	BH, BH				; track 0 and set ZF
-	MOV	BL, DL				; BX = drive index
+	XOR	BH, BH				; track 0 and set ZF (BL = drive)
 	MOV	_FD_TRACK[BX], BH			; save last track seek 0
 			ENDIF
 
@@ -10574,37 +10603,26 @@ INT_10_0_IS_CGA:
 	MOV	CH, HIGH CGA_MEM_SZ		; Total CGA video memory = 4000H (16K)
 	MOV	DL, LOW CGA_CTRL			; CGA Mode Select Register (03D8H)
 	MOV	BP, SEG _CGA_MEM			; BP = CGA memory segment (0B800H)
-	TEST	BL, 0100B				; text or gfx mode?
-	JZ	INT_10_0_IS_CGA_TEXT		; jump if text
-
-;----------------------------------------------------------------------------;
-; Is CGA graphics (modes 4-6)
-;
-	SHL	SI, 1					; SI = CGA GFX CRTD offset (20H)
-	MOV	AH, HIGH CGA_MEM_SZ		; CGA gfx page size = 4000H (16K)
-	XOR	DI, DI				; DI = memory fill 0's
-	TEST	BL, 0010B				; is 80 or 40 col text?
-	JNZ	INT_10_0_DETECT_DONE		; jump if 80
-	JMP	SHORT INT_10_0_IS_40_COL	; else set 40 columns
-
-;----------------------------------------------------------------------------;
-; Is CGA text (modes 0-3)
-;
-INT_10_0_IS_CGA_TEXT:
-	TEST	BL, 0010B				; is 80 or 40 col text?
-	JNZ	INT_10_0_DETECT_DONE		; jump if 80
-
-;----------------------------------------------------------------------------;
-; Is CGA 40 col text (modes 0-1)
-;
-	MOV	AH, HIGH SIZE CGA_MEM_40	; CGA 40x25 page size = 800H (2K)
-	XOR	SI, SI				; SI = CGA 40 CRTD offset (00H)
+	TEST	BL, 0010B				; is 80 or 40 col?
+	JNZ	INT_10_0_IS_80_COL		; jump if 80 (modes 2, 3, 6)
 
 ;----------------------------------------------------------------------------;
 ; Is CGA 40 col text/gfx (modes 0-1, 4-5)
 ;
-INT_10_0_IS_40_COL:
 	SHR	BH, 1					; BH = 40 columns
+	MOV	AH, HIGH SIZE CGA_MEM_40	; CGA 40x25 page size = 800H (2K)
+	XOR	SI, SI				; SI = CGA 40 CRTD offset (00H)
+
+INT_10_0_IS_80_COL:
+	TEST	BL, 0100B				; text or gfx mode?
+	JZ	INT_10_0_DETECT_DONE		; jump if text
+
+;----------------------------------------------------------------------------;
+; Is CGA graphics (modes 4-6)
+;
+	MOV	SI, O_INT_1D_GFX			; SI = CGA GFX CRTD offset (20H)
+	MOV	AH, HIGH CGA_MEM_SZ		; CGA gfx page size = 4000H (16K)
+	XOR	DI, DI				; DI = memory fill 0's
 
 INT_10_0_DETECT_DONE:
 	MOV	WORD PTR VID_MODE, BX		; write BDA video mode and columns
