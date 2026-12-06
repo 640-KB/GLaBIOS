@@ -85,6 +85,7 @@ ARCH_CPQ		EQU	'Q'			; Compaq Portable
 ARCH_VIRTUALXT	EQU	'J'			; VirtualXT Emulator
 ARCH_NEST		EQU	'N'			; Juko Nest N3 (D-11 chipset)
 ARCH_WILDCARD	EQU	'W'			; Wildcard 88 (80C88AL)
+ARCH_AMSTRAD	EQU	'A'			; Amstrad PC1640
 
 ;
 ; CPU Instruction Set Target
@@ -157,6 +158,7 @@ ARCH_TYPE		EQU	ARCH_TURBO		; Standard Turbo
 ;ARCH_SUB_TYPE	EQU	ARCH_VIRTUALXT	; VirtualXT Emulator (TYPE ARCH_TURBO)
 ;ARCH_SUB_TYPE	EQU	ARCH_VEN888		; Vendex 888-XT (TYPE ARCH_TURBO)
 ;ARCH_SUB_TYPE	EQU	ARCH_NEST		; Juko Nest N3 (TYPE ARCH_TD3300)
+;ARCH_SUB_TYPE	EQU	ARCH_AMSTRAD	; Amstrad PC1640 (TYPE ARCH_5150)
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -424,6 +426,22 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
+
+		IF ARCH_SUB_TYPE EQ ARCH_AMSTRAD
+;----------------------------------------------------------------------------;
+; Amstrad PC1640 (5150 PPI compatible, no DIP switches)
+; https://www.seasip.info/AmstradXT/1640tech/
+;
+SW1_FLP		=	01b			; always 2 floppies
+SW1_VID		=	00b			; always off-off (integrated EGA)
+CASSETTE		=	0			; disable INT 13h cassette
+DETECT_EXP		=	0			; disable Expansion Unit
+KB_CTLALT_CS	=	0			; OEM behavior
+KB_KEY_BUF_EMPTY	=	0			; OEM behavior
+INT_10_OEM_QUIRKS	=	0			; OEM behavior
+OEM_FONT		=	0			; don't use OEM style font
+POST_OPT_ROM_END	=	0FC00H		; don't show bundled opt ROMs on POST
+		ENDIF
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -1049,6 +1067,14 @@ PPI_A			EQU	60H			; PPI (8255) Port A IN  - Keyboard input
 PPI_B			EQU	61H			; PPI (8255) Port B OUT - Speaker, Switch selection, Misc
 PPI_C			EQU	62H			; PPI (8255) Port C IN  - Switches
 PPI_CW		EQU	63H			; PPI (8255) Port Control Word
+
+; Amstrad PC1640 System Status / Control (5150 PPI compatible, no DIP switches)
+; https://www.seasip.info/AmstradXT/1640tech/section1.html#1.8.4
+AMS_ST1		EQU	64H			; W: System Status-1 (SW1 latch, read on PPI_A)
+AMS_ST2		EQU	65H			; W: System Status-2 (SW2 latch, read on PPI_C)
+AMS_RESET		EQU	66H			; W: any write = system reset (RAM kept)
+AMS_MOUSE_X		EQU	78H			; R: mouse X counter, W: any write clears
+AMS_MOUSE_Y		EQU	7AH			; R: mouse Y counter, W: any write clears
 
 ; 8042 (AT) Keyboard Controller
 ATKB_IO		EQU	60H			; 8042 Keyboard input/output buffer register
@@ -2272,6 +2298,35 @@ PPI_C_X_L RECORD	PCPE:1,PCIE:1,PCT2:1,PCCI:1,PCMB:2,PCFP:1,PCFD:1
 ;       10|			- PCVID	SW 5,6: video Mode (00=ROM, 01=CG40, 10=CG80, 11=MDA)
 ;----------------------------------------------------------------------------;
 PPI_C_X_H RECORD	PC2PE:1,PC2IE:1,PC2T2:1,PC2CI:1,PCDRV:2,PCVID:2
+
+;----------------------------------------------------------------------------;
+; Amstrad PC1640: Write System Status-1 (Port 64h) Flags
+; * Read back on PPI Port A (60h) when PPI B PBKB = 1
+; https://www.seasip.info/AmstradXT/1640tech/section1.html
+;----------------------------------------------------------------------------;
+; 84218421
+; 7 	    |			- AS1X7	always 0
+;  6      |			- AS1FD	PA6: 0=one floppy drive, 1=second drive installed
+;   54    |			- AS1DM	PA5,4: default display mode (00=IGA/EGA, 01=CG40,
+;         |					  10=CG80, 11=external mono)
+;     32  |			- AS1X3	always 11b
+;       1 |			- AS1FP	PA1: 0=no 8087, 1=8087 installed
+;        0|			- AS1X0	always 1
+;----------------------------------------------------------------------------;
+AMS_ST1_F RECORD	AS1X7:1,AS1FD:1,AS1DM:2,AS1X3:2=11b,AS1FP:1,AS1X0:1=1
+
+;----------------------------------------------------------------------------;
+; Amstrad PC1640: Write System Status-2 (Port 65h) Flags
+; * Read back on PPI Port C (62h): RAM3-0 when PPI B PBSW = 1,
+;   RAM4 as bit 0 when PBSW = 0
+;----------------------------------------------------------------------------;
+; 84218421
+; 765     |			- AS2X	undefined
+;    43210|			- AS2RAM	RAM4-0: RAM size: 01110=512K, 01111=544K,
+;         |					  10000=576K, 10001=608K, 10010=640K
+;         |					  (same as 5150)
+;----------------------------------------------------------------------------;
+AMS_ST2_F RECORD	AS2X:3,AS2RAM:5
 
 ;----------------------------------------------------------------------------;
 ; Set up boot mode (PPI_B_BOOT) for PPI Channel B
@@ -4482,6 +4537,18 @@ CPU_TYPE_DONE:
 ; EQUIP_FLAGS: LPT:2,X1:1,GAM:1,COM:3,DMA:1,FLP:2,VID:2,MBRAM:2,FPU:1,IPL:1
 ;----------------------------------------------------------------------------;
 GET_SW_SETTINGS:
+
+			IF ARCH_SUB_TYPE EQ ARCH_AMSTRAD
+;----------------------------------------------------------------------------;
+; Amstrad PC1640 has no DIP switches, config is stored in CMOS/NVRAM. The BIOS
+; sets up the hardware from user configured settings.
+;
+	MOV	AL, AMS_ST1_F <,SW1_FLP AND 1,SW1_VID,,1>	; defaults, detect FPU
+	OUT	AMS_ST1, AL
+	MOV	AL, AMS_ST2_F <,10010B>		; Max RAM 640K
+	OUT	AMS_ST2, AL
+			ENDIF
+
 	IN	AL, PPI_B 				; read Port B register
 	PUSH	AX					; save original switches, AH = 0
 
@@ -7794,7 +7861,7 @@ POST_STRINGS PROC
 ; POST Test Strings
 ;
 POST_CPU		DB	'CPU',  0			; 'CPU' followed by default
-					IF ARCH_SUB_TYPE EQ ARCH_NEST
+					IF ARCH_SUB_TYPE EQ ARCH_NEST OR ARCH_SUB_TYPE EQ ARCH_AMSTRAD
 			DB	'8086', 0			;  *must be after POST_CPU
 					ELSE
 			DB	'8088', 0			;  *must be after POST_CPU
@@ -7810,7 +7877,7 @@ POST_MEMORY		DB	'RAM',  0			; RAM Memory test
 					ENDIF
 			DB	'000 ', POST_K_UNIT	;  and KB or KiB
 			DB	' OK',  0
-					IF ARCH_SUB_TYPE EQ ARCH_NEST
+					IF ARCH_SUB_TYPE EQ ARCH_NEST OR ARCH_SUB_TYPE EQ ARCH_AMSTRAD
 POST_V20		DB	'V30'
 					ELSE
 POST_V20		DB	'V20'
@@ -12832,6 +12899,34 @@ INT_15 PROC
 	JNE	NOT_C0
 	JMP	EKB_INT_15_C0
 NOT_C0:
+			ENDIF
+
+			IF ARCH_SUB_TYPE EQ ARCH_AMSTRAD
+;----------------------------------------------------------------------------;
+; Amstrad INT 15,2 ("Interrupt 21: Enhanced Function Interrupt")
+; Input:
+;	AH = 2.
+;	AL = NVR Address to be read (0 to 63).
+; Output:
+;	AH = Return Code:
+;		0 - NVR read successfully.
+;		1 - NVR Address out of range.
+;		2 - NVR checksum error.
+;	AL = Byte read from NVR.
+;	CF=0
+; All other registers preserved.
+;
+; https://www.seasip.info/AmstradXT/1640tech/section2.html#2.3.12.2
+;----------------------------------------------------------------------------;
+;
+; Only default text attribute (24h) is currently implemented
+;
+	;CMP	AH, 2				; Amstrad read NVR?
+	CMP	AX, DBW < 2H, 24H >	; Amstrad read default text attribute?
+	JNE	NOT_AMS_NVR
+	MOV	AX, VID_ATTR <>		; AH = 0 (success), AL = gray on black
+	JMP	SHORT INT_15_EXIT
+NOT_AMS_NVR:
 			ENDIF
 
 	MOV	AH, 86H 			; return with unsupported function
