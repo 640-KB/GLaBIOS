@@ -13174,6 +13174,7 @@ CAS_MOTOR_OFF ENDP
 ; Is Read/Write operation: Wait 0.5 sec for motor spinup
 ;
 CAS_MOTOR_WAIT:
+	JCXZ	CAS_MOTOR_OFF_DONE	; make sure bytes to read (CX) is not 0
 	PUSHF					; save flags
 	MOV	AX, 500			; delay for 500ms
 	CALL	IO_DELAY_MS
@@ -13458,6 +13459,8 @@ CAS_WRITE ENDP
 ; - 4 bytes FFh   (=32 bits of 1)
 ;----------------------------------------------------------------------------;
 CAS_READ PROC
+	PUSHF					; call-preserve DF
+	CLD					; string direction forward
 	PUSH	BP				; call-preserve BP
 	MOV	BP, 5				; set timeout/retry counter
 	PUSH	DI
@@ -13539,7 +13542,7 @@ CAS_READ_HEADER_SYNC:
 ; - Always loop 256 times (bytes)
 ; - Check for Ctrl-Break
 ; - If successful read, write to ES:[DI]
-; - If failed read, exit with data error (04h)
+; - If failed read or Ctrl-Break, exit with data error (02h)
 ; - If requested bytes < 256, read (and discard) remaining bytes
 ; - Read and verify CRC. If bad CRC exit with CRC error (01h)
 ; - If CX > 0, restart block loop
@@ -13550,11 +13553,12 @@ CAS_READ_BLOCKS PROC
 	MOV	_CAS_CRC, CAS_CRC_PRE	; set CRC to initial preset
 	MOV	BH, 0				; loop 256 bytes
 CAS_READ_BLOCK_LOOP:
-	TEST	_CAS_BIOS_BREAK, MASK KBRK	; Test BIOS break flag
-	JNZ	CAS_READ_ERR_EXIT		; exit if break key was hit
 	CALL	CAS_READ_BYTE		; read next full byte
-	MOV	AH, 2				; data error
+CAS_READ_ERR_DATA:
+	MOV	AH, 2				; data error (CF if from pad or CRC read)
 	JC	CAS_READ_EXIT		; exit if error
+	TEST	_CAS_BIOS_BREAK, MASK KBRK	; Test BIOS break flag
+	JNZ	CAS_READ_EXIT		; exit with data error if break key was hit
 	STOSB					; write to output buffer
 	DEC	BH				; dec block counter
 	LOOPNZ CAS_READ_BLOCK_LOOP	; loop if block and byte counters > 0
@@ -13565,7 +13569,7 @@ CAS_READ_BLOCK_LOOP:
 ;
 CAS_READ_BLOCK_PAD:
 	CALL	CAS_READ_BYTE		; read next full byte
-	JC	CAS_READ_ERR_EXIT		; exit if error
+	JC	CAS_READ_ERR_DATA		; exit with data error if error
 	DEC	BH				; BH = remaining bytes to read
 	JNZ	CAS_READ_BLOCK_PAD
 
@@ -13576,7 +13580,7 @@ CAS_READ_BLOCK_PAD:
 ;
 CAS_READ_VERIFY_CRC:
 	CALL	CAS_READ_WORD		; read final two CRC bytes, adding to CRC
-	JC	CAS_READ_ERR_EXIT		; do not retry and exit w/read bytes in DX
+	JC	CAS_READ_ERR_DATA		; data error, exit w/read bytes in DX
 	CMP	_CAS_CRC, CAS_CRC_RES	; is expected CRC-CCITT residue (01D0Fh)?
 	MOV	AH, 1				; CRC error
 	JNE	CAS_READ_EXIT
@@ -13616,6 +13620,7 @@ CAS_READ_EXIT:
 	MOV	BX, DI			; BX = pointer to end of output buffer
 	POP	DI				; restore original DI
 	POP	BP
+	POPF					; restore original DF
 	POP	DS				; discard original DX
 	CALL	CAS_TIMER_ON_MOTOR_OFF	; Re-enable timer and motor off
 	JMP	INT_15_DONE_NO_DX		; exit without restoring DX
