@@ -301,7 +301,8 @@ INIT_V40		=	0		; Init V40 config registers
 OEM_FONT		=	0		; 1=use OEM style font, 0=clone style
 POST_CARD		=	0		; enable POST codes on port 80H
 MUTE_TANDY		=	0		; mute buzzing on Tandy 3 Voice
-MUSHROOM_HACK	=	0		; workaround delay if PIT is stopped
+PIT_DELAY_STOPPED	=	0		; IO_DELAY_MS delay workaround if PIT ch 0 stopped
+PIT_DELAY_RELOAD	=	1		; IO_DELAY_MS delays ignore a channel 0 reload
 INT_10_SCR_REG	=	1		; Preserve CX and DX on INT 10h scroll
 INT_10_SCR_COLCHK	=	0		; check col bounds on INT 10h scroll
 INT_10_OEM_QUIRKS	=	0		; 1 = replicate OEM BIOS quirks: 
@@ -5722,7 +5723,7 @@ KB_HAPPY:
 ; but send the first key shifted off by 1 bit (code SHL 1 OR 1) unless reset
 ; again. The second AAh reply is seen by INT 09h as a harmless key and ignored.
 ;
-	XOR	AL, MASK PBKB OR MASK PBKC	; clear KB, hold clock low (PBKB=0, PBKC=1)
+	XOR	AL, MASK PBKB OR MASK PBKC	; clear KB, hold clock low (PBKB=1, PBKC=0)
 				ELSE
 	OR	AL, MASK PBKB OR MASK PBKC	; keyboard enable clock and clear
 				ENDIF
@@ -5797,7 +5798,7 @@ DMA_STATUS_OK:
 ;
 	IN	AL, PPI_B 				; AL = PB0 flags
 			IF KB_RESET EQ 1 AND KB_RESET_TWICE EQ 1
-	XOR	AL, MASK PBKB OR MASK PBKC	; enable KB and release clock (PBKB=1, PBKC=0)
+	XOR	AL, MASK PBKB OR MASK PBKC	; enable KB and release clock (PBKB=0, PBKC=1)
 			ELSE
 	AND	AL, NOT MASK PBKB			; keyboard clear LOW (enable KB)
 			ENDIF
@@ -6857,26 +6858,60 @@ IO_DELAY_TICK PROC
 	PUSH	DX
 	MUL	BX				; DX:AX = countdown of PIT ticks to wait
 	XCHG	AX, BX			; DX:BX = countdown ticks
+
+		IF PIT_DELAY_RELOAD EQ 1
+;----------------------------------------------------------------------------;
+; If a program lowers the reload value below 65536, the PIT counter can reload
+; between two readings. If so, the current reading may be higher than the last,
+; and the difference would borrow (wrap) to a large value that overstates the
+; elapsed ticks, ending the delay too soon. If this occurs, remaining ticks
+; are not decremented (count = 0) so delays only run long (not short) which is
+; safer.
+;
+IO_ELAPSED	EQU	AX			; AX for ticks elapsed
+	XOR	CX, CX			; starting read = 0 (reading borrows)
+IO_WAIT_MS_LOOP:
+	CALL	IO_WAIT_LATCH		; AX = current counter reading
+	XCHG	AX, CX			; CX = current, AX = last read
+	SUB	AX, CX			; AX = # of ticks elapsed since last reading
+	JB	IO_WAIT_MS_LOOP		; counter reloaded - count 0 and re-read
+
+		ELSE
+;----------------------------------------------------------------------------;
+; Previous version, kept for legacy reasons (may be removed in the future).
+;
+IO_ELAPSED	EQU	CX			; CX for ticks elapsed
 	CALL	IO_WAIT_LATCH		; AX = start read
 IO_WAIT_MS_LOOP:
 	XCHG	AX, CX			; CX = last read
 	CALL	IO_WAIT_LATCH		; AX = current counter reading
 	SUB	CX, AX			; CX = # of ticks elapsed since last reading
+		ENDIF				; /PIT_DELAY_RELOAD
 
-		IF MUSHROOM_HACK EQ 1
+		IF PIT_DELAY_STOPPED EQ 1
 ;----------------------------------------------------------------------------;
 ; If the PIT has not changed, the counter may be stopped. Use an estimate
-; value to simulate the countdown.
+; value to simulate the countdown (formerly MUSHROOM_HACK).
 ;
-	JNE	PIT_CHANGED			; continue if PIT did change
-		IF IS_TURBO
-	SUB	CX, 75			; assume 75 ticks for a turbo PC
-		ELSE
-	SUB	CX, 100			; assume 100 ticks for standard
-		ENDIF
+; Note: this is generally only needed in the event that a program stops the
+;  PIT entirely, while expecting floppy drive access, system beep or cassette.
+;  This is a very rare situation and only reported program affected is MUSHROOM.COM.
+; Note 2: these values are only estimates - delays may run long or short
+;  depending on CPU and clock speed.
+; Note 3: should the program modifying the reload counter not correct INT 08h,
+;  this does not cover the FDC_WAIT_INT timeout or any other resident software
+;  that relies on BDA timer ticks for timing.
+;
+	JNE	PIT_CHANGED			; continue if PIT has changed
+			IF IS_TURBO
+	MOV	IO_ELAPSED, 40		; assume 40 ticks for a turbo PC
+			ELSE
+	MOV	IO_ELAPSED, 100		; assume 100 ticks for standard
+			ENDIF
 PIT_CHANGED:
-		ENDIF
-	SUB	BX, CX			; subtract change in ticks from countdown
+		ENDIF				; /PIT_DELAY_STOPPED
+
+	SUB	BX, IO_ELAPSED		; subtract change in ticks from countdown
 	SBB	DX, 0				; borrow out of high word (if necessary)
 	JAE	IO_WAIT_MS_LOOP		; loop while countdown >= 0
 	POP	DX
@@ -8963,6 +8998,8 @@ L_INT_KB_ALT_SKIP	EQU $-INT_KB_ALT_SKIP
 ;----------------------------------------------------------------------------;
 ; Resume scancode table at 45H (word aligned)
 ;
+	.ERRNZ	($-KEY_SCAN_TBL) GT (45H * 2)	; double-check tables above
+								; *must* fit in the F1-F10 hole
 		ORG	KEY_SCAN_TBL + 45H * 2
 KEY_SCAN_TBL_HIGH	LABEL BYTE
 	DB	2 DUP(45H OR 80H)			; 45H		*Num Lock
@@ -9502,7 +9539,7 @@ FDC_FORMAT_ERR:
 ;	AH = 05
 ;	AL = interleave value (XT only) / sectors per track
 ;	CX = track/cylinder number (see below for format)
-;	DL = head number  (0-15 dec.)
+;	DH = head number, DL = drive number
 ;	ES:BX = pointer to block of "track address fields" (provided by DOS)
 ;----------------------------------------------------------------------------;
 FDC_FORMAT PROC
@@ -9738,7 +9775,7 @@ FDC_SEND_PARAM PROC
 ; Output:
 ;	AL = status register
 ;	AH = 80H if error, 0 if success
-;	CF and ZF if error
+;	CF and NZ if error
 ;----------------------------------------------------------------------------;
 FDC_SEND PROC
 	PUSH	BX
@@ -10535,7 +10572,7 @@ INT_10_IS_CGA80 PROC
 	RET
 INT_10_IS_CGA80 ENDP
 
-POST_RSEP		DB	POST_R		; POST screen field right separator
+POST_RSEP		DB	POST_R, 0		; POST screen field right separator
 
 BYTES_HERE	INT_1D
 
@@ -12570,18 +12607,31 @@ OUT_SZ_ATTR PROC
 			IF POST_THEME NE 0	; enable color/attribute display
 	PUSH	AX
 
-			IF MDA_ATTR LT 2	; filter MDA attributes
+			IF MDA_ATTR LT 2		; filter MDA attributes
 ;----------------------------------------------------------------------------;
 ; Filter MDA attributes - display with intensity attribute only
 ;
 MDA_COLOR_FIX:
-	CALL	INT_10_IS_TXT		; CF if MDA
-	JNC	OUT_SZ_ATTR_SET		; skip if not MDA
-			IF MDA_ATTR EQ 1	; only intensity
-	AND	BL, MASK MDIN OR MASK MDFG ; remove MDA blink and background attr
-	OR	BL, MASK MDFG		; remove MDA underline attr
-			ELSE			; filter all
-	MOV	BL, MDA_CH_ATTR <>	; default normal
+			IF POST_OPT_ROM NE 0	; if called from ROM_SCAN_POST, DS
+	PUSH	DS					; may be the option ROM segment
+				IF CPU_TYPE EQ CPU_V20
+	PUSH	SEG _BDA
+	POP	DS					; DS = BDA
+				ELSE
+	MOV	AX, SEG _BDA
+	MOV	DS, AX				; DS = BDA
+				ENDIF
+			ENDIF
+	CALL	INT_10_IS_TXT			; CF if MDA, DS must be BDA
+			IF POST_OPT_ROM NE 0
+	POP	DS
+			ENDIF
+	JNC	OUT_SZ_ATTR_SET			; skip if not MDA
+			IF MDA_ATTR EQ 1		; only intensity
+	AND	BL, MASK MDIN OR MASK MDFG	; remove MDA blink and background attr
+	OR	BL, MASK MDFG			; remove MDA underline attr
+			ELSE				; filter all
+	MOV	BL, MDA_CH_ATTR <>		; default normal
 			ENDIF
 			ENDIF
 OUT_SZ_ATTR_SET:
