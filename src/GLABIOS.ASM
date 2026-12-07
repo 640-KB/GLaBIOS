@@ -456,11 +456,12 @@ INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
 KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
-ARCH_ID		=	0FBH			; 0xFB=XT v2/v3
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
 KB_EXT		=	1			; Extended Keyboard support
 KB_RESET_TWICE	=	1			; Enabled for Model M XT (1390120)
-;FDC_ENABLE		=	0
+		IF ARCH_SUB_TYPE EQ ARCH_5160v2
+ARCH_ID		=	0FBH			; only 0xFB=XT v2/v3 is FBh
+		ENDIF
 	ENDIF
 	ENDIF
 
@@ -4217,7 +4218,9 @@ DMA_PASS:
 			ELSE
 	MOV	CX, 3				; Set mode on Channels 1-3 for [13D]
 			ENDIF			;  (and I/O delay between OUTs)
+			IF DRAM_REFRESH GT 0
 	OUT	DMA_MASK, AL		; clear mask (enable) channel 0
+			ENDIF			; (leave DMA channel masked if no refresh)
 
 ;----------------------------------------------------------------------------;
 ; [13D] Set default Mode for DMA Channels 1-3
@@ -4840,10 +4843,10 @@ IPL_SW_WARM_DONE:
 	POP	DX					; restore EQUIP_FLAGS
 
 ;----------------------------------------------------------------------------;
-; Check for a valid video mode in BDA:
-;  - If BDA video mode is 0, video option ROM was not loaded. Beep and halt
+; Check video type in BDA equipment flags (after option ROM scan):
+;  - If equipment video bits are 0, no video ROM set them. Beep and halt
 ;  - If MB video switch is 0 (option ROM), skip reset
-;  - If not 0, determine correct 6845 video mode and do INT 10H reset
+;  - Otherwise, look up the INT 10H video mode for that type and do INT 10H reset
 ;----------------------------------------------------------------------------;
 	GET_EFLAG  VID				; AX = 00=error(ZF), 01=CGA 40, 10=CGA 80, 11=MDA
 	JNZ	VID_MODE_OK				; jump if mode valid or video option ROM loaded
@@ -5307,7 +5310,7 @@ TD_DONE_ZERO_ALL_RAM:
 TD3300_MEM_CLEAR ENDP
 		ENDM
 
-		IF ROM_SIZE_K LE 8
+		IF ROM_SIZE_K LE 8 OR KB_EXT EQ 0
 	TD3300_MEM_CLEAR_CODE			; (relocated to ROM_TOP if ROM_SIZE > 8)
 		ENDIF
 			ENDIF				; END EQ TD_UPMEM
@@ -14399,7 +14402,7 @@ EKB_INT_ALT_CHK_DEL:
 	JMP	SHORT EKB_INT_ALT_CHK			; keep going
 
 ;----------------------------------------------------------------------------;
-; EXIT 6: Store AH in buffer, AL = F0h, clear E0/E1 flags and exit ISR
+; EXIT 6: Store AH in buffer, AL = F0h, clear E0 flag and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER_AL_F0:
 	MOV	AL, EKB_FLAG_F0
@@ -14422,7 +14425,7 @@ EKB_INT_EXT_SC:
 
 ;----------------------------------------------------------------------------;
 ; EXIT 1: Key is not handled by Extended keyboard BIOS or nothing left to do.
-; Clear E0/E1 flags and return to standard ISR.
+; Return to standard ISR (INT_KB_DONE clears E0).
 ;----------------------------------------------------------------------------;
 EKB_INT_PASS:
 	CMP	AL, L_KEY_SCAN_TBL / 2		; is scan code valid?
@@ -14434,7 +14437,7 @@ EKB_INT_PASS:
 ;
 EKB_CHK_FAKE_SHIFTS:
 	CMP	CL, EKB_L_SHIFT
-	JE	EKB_INT_EXIT_CLR_E0		; discard and clear E0/E1
+	JE	EKB_INT_EXIT_CLR_E0		; discard and clear E0
 	CMP	CL, EKB_R_SHIFT
 	JNE	EKB_INT_EXT_SC_2			; continue to check more E0's
 
@@ -14445,21 +14448,21 @@ EKB_INT_EXIT_CLR_E0:				; cleared by INT_KB_DONE
 EKB_INT_EXIT:
 EKB_INT_EXIT_NO_BX:
 	POP	CX
-	JMP	INT_KB_DONE				; clear E0/E1, EOI and exit INT
+	JMP	INT_KB_DONE				; clear E0, EOI and exit INT
 
 ;----------------------------------------------------------------------------;
-; EXIT 8: Store AL in buffer, AH (scan code) = 0E0h for, clear E0/E1 flags and exit ISR
+; EXIT 8: Store AL in buffer, AH (scan code) = 0E0h, clear E0 flag and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER_AH_E0:
 	MOV	AH, EKB_FLAG_SE			; extended Slash or Enter
 
 ;----------------------------------------------------------------------------;
-; EXIT 4: Put Extended key in buffer, clear E0/E1 flags and exit ISR
+; EXIT 4: Put Extended key in buffer, clear E0 flag and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER:
 	POP	CX					; discard RET
 	JMP	KB_INT_IS_PAUSE			; Check for pause, put in buffer, 
-							;  clear E0/E1, exit
+							;  clear E0, exit
 
 ;----------------------------------------------------------------------------;
 ; Check for Edit keys - Insert, Delete, Arrows, etc (47H - 53H)
@@ -14503,7 +14506,7 @@ EKB_INT_NOT_INS:
 	ADD	AH, 50H				; Alt scan code is +50H for all
 
 ;----------------------------------------------------------------------------;
-; EXIT 7: Store AH in buffer, AL = 00h, clear E0/E1 flags and exit ISR
+; EXIT 7: Store AH in buffer, AL = 00h, clear E0 flag and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER_AL_0:
 	XOR	AL, AL				; AL = 0
@@ -14519,7 +14522,7 @@ EKB_INT_EDIT_CHK_CTRL:
 							; otherwise store as E0 and exit
 
 ;----------------------------------------------------------------------------;
-; EXIT 5: Store AH in buffer, AL = 0E0h, clear E0/E1 flags and exit ISR
+; EXIT 5: Store AH in buffer, AL = 0E0h, clear E0 flag and exit ISR
 ;----------------------------------------------------------------------------;
 EKB_INT_PUT_BUFFER_AL_E0:
 	MOV	AL, EKB_FLAG_E0
