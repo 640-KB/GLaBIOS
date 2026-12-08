@@ -7252,9 +7252,10 @@ INT_19 PROC
 ; Attempt boot drive number DL, try FD_BOOT_RETRY number of times
 ;
 BOOT_DEVICE:
-	MOV	SI, FD_BOOT_RETRY			; number of boot attempts
+	MOV	CX, FD_BOOT_RETRY			; number of boot attempts
 
 BOOT_RETRY:
+	PUSH	CX					; save retry count (don't trust HD ROM)
 			IF MBR_CHECK EQ 0 OR INT_19_BOOT_HD EQ 0
 	PUSH	DX					; save drive # (if code bytes avail)
 			ENDIF
@@ -7297,8 +7298,8 @@ INT_19_RESET_FAIL:
 			IF MBR_CHECK EQ 0 OR INT_19_BOOT_HD EQ 0
 	POP	DX					; restore drive # (if code bytes avail)
 			ENDIF
-	DEC	SI
-	JNZ	BOOT_RETRY				; retry current drive
+	POP	CX					; restore retry count
+	LOOP	BOOT_RETRY				; retry current drive
 
 			IF INT_19_BOOT_HD EQ 1
 ;----------------------------------------------------------------------------;
@@ -14144,7 +14145,23 @@ EKB_INT_09 PROC
 EKB_INT_CHECK_E1:
 	CMP	AL, EKB_SC_E1			; is extended scan code?
 			IF EKB_E1_PAUSE EQ 1
-	JNE	EKB_INT_CHECK_E1_SEQ		; if not, check if after E1
+	JE	EKB_INT_E1_TOGGLE			; if so, toggle E1 flag
+
+;----------------------------------------------------------------------------;
+; Within the make sequence of the dedicated Pause key (E1 1D 45), discard 1D so
+; Ctrl flag is not set (pause on 45 without Ctrl). The second E1 clears the E1
+; flag, so break (9D C5) is handled normally. Any byte after E1 means an E1
+; was lost - toggle the E1 flag off and don't store it.
+;
+	TEST	BL, MASK KEE1			; after first E1?
+	JZ	EKB_INT_CHECK_FN_KEY		; if not, continue
+	CMP	AL, EKB_R_CTRL			; is the fake Ctrl (1DH)?
+	JE	EKB_INT_EXIT_POP_EOI		; if so, discard
+	CMP	AL, KB_NUM_LOCK			; is Pause (45H)?
+	JNE	EKB_INT_E1_TOGGLE			; if not, E1 lost - toggle E1/exit
+	POP	CX					; discard RET
+	JMP	INT_KB_SET_PAUSE			; Pause (no Ctrl needed)
+EKB_INT_E1_TOGGLE:
 			ELSE
 	JNE	EKB_INT_CHECK_FN_KEY
 			ENDIF
@@ -14161,20 +14178,6 @@ EKB_INT_EXIT_POP_EOI:
 	POP	CX					; discard RET
 	JMP	INT_KB_DONE_EOI			; exit INT and do not clear E0/E1
 
-			IF EKB_E1_PAUSE EQ 1
-;----------------------------------------------------------------------------;
-; Within the make sequence of the dedicated Pause key (E1 1D 45): discard 1D so
-; Ctrl flag is not set (pause on 45 without Ctrl). The second E1 clears the E1
-; flag, so the break sequence (9D C5) are handled normally.
-;
-EKB_INT_CHECK_E1_SEQ:
-	TEST	BL, MASK KEE1			; after first E1?
-	JZ	EKB_INT_CHECK_FN_KEY		; if not, continue
-	CMP	AL, KB_NUM_LOCK			; is Pause (45)?
-	JNE	EKB_INT_EXIT_POP_EOI		; if not (1D), discard
-	POP	CX					; discard RET
-	JMP	INT_KB_SET_PAUSE			; Pause (no Ctrl needed)
-			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Is an extended function key (F11, F12)?
@@ -14481,12 +14484,12 @@ EKB_INT_CHK_EDIT:
 ; Even though it's the same scan code as the Num pad Ins, it can never be
 ; a 0 no matter state of Num Lock or shift.
 ;
-	TEST	DL, MASK K1AL			; is Alt?
-	JNZ	EKB_INT_NOT_INS			; don't set flags for Alt+Insert
 	CMP	AL, EKB_INS OR KB_BRK		; is Insert break?
 	JNE	EKB_INT_NOT_INS_BK
 	AND	_KB_FLAGS2, NOT MASK K2IN	; clear key down flag for break
 EKB_INT_NOT_INS_BK:
+	TEST	DL, MASK K1AL			; is Alt? (after break clear, so
+	JNZ	EKB_INT_NOT_INS			;  K2IN can't stick if Alt held)
 	CMP	AL, EKB_INS				; is Insert make?
 	JNE	EKB_INT_NOT_INS
 			IF KB_ICNS_REP_CHK EQ 1
