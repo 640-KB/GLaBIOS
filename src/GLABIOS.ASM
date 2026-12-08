@@ -335,6 +335,8 @@ KB_RESET		=	1		; reset keyboard on POST: 1=always, 2=cold
 						;  boot only, 0=never (may not work w/all KBs)
 KB_RESET_WAIT_MS	=	1000		; max wait for KB reset (ms), 0=CPU loop
 KB_RESET_TWICE	=	1		; hold KB clock low after reset byte to reset twice
+KB_RESET_HI		=	1		; KB clock high during POST until reset,
+						;  0=hold low from PPI init (old behavior and 5150)
 BOOT_TEMP		=	0		; 0=normal COLD/WARM by ctrl-alt-del
 						; 1=always WARM boot, 2=always COLD boot
 IPL_SW_FDC		=	0		; 1=use IPL DIP SW1-1 to enable/disable floppy
@@ -764,6 +766,7 @@ SW1_VID		=	00b			; always off-off (integrated EGA)
 CASSETTE		=	0			; disable INT 13h cassette
 DETECT_EXP		=	0			; disable Expansion Unit
 KB_EXT		=	0			; doesn't support extended KB
+KB_RESET_TWICE	=	0			; clone behavior
 KB_CTLALT_CS	=	0			; clone behavior
 KB_KEY_BUF_EMPTY	=	0			; clone behavior
 INT_10_OEM_QUIRKS	=	0			; clone behavior
@@ -2382,20 +2385,21 @@ AMS_ST2_F RECORD	AS2X:3,AS2RAM:5
 
 			IF ARCH_TYPE EQ ARCH_5150
 ;----------------------------------------------------------------------------;
-; 5150 Power-On: KB hold low+disable, NMI on, spkr data off, cass off, PIT on
+; 5150 Power-On: KB clear+disable, clock high, NMI on, spkr data off, cass off,
+; PIT on. Clock high is always used on 5150 (as 5150 BIOS 0FCh).
 ;
-PPI_B_BOOT	= MASK PBKB OR MASK PBIO OR MASK PBSW OR MASK PBST OR MASK PBCM
+PPI_B_BOOT	= MASK PBKB OR MASK PBKC OR MASK PBIO OR MASK PBSW OR MASK PBST OR MASK PBCM
 
 			ELSE				; ARCH_TYPE NE ARCH_5150
 				IF BOOT_SPEED EQ BOOT_TURBO
 ;----------------------------------------------------------------------------;
-; Turbo Std Power-On: KB hold low+disable, NMI on, spkr data off, turbo ON/OFF
+; Turbo Std Power-On: KB clear+disable, NMI on, spkr data off, turbo ON/OFF
 ;
 PPI_B_BOOT	= MASK PBKB OR MASK PBIO OR MASK PBSW
 
 				ELSE			; BOOT_SPEED NE BOOT_TURBO
 ;----------------------------------------------------------------------------;
-; Default Power-On: KB hold low+disable, NMI on, spkr data off, turbo OFF/ON
+; Default Power-On: KB clear+disable, NMI on, spkr data off, turbo OFF/ON
 ;
 PPI_B_BOOT	= MASK PBKB OR MASK PBIO OR MASK PBSW OR MASK PBTB
 
@@ -2410,9 +2414,11 @@ PPI_B_BOOT	= PPI_B_BOOT XOR MASK PBTB
 
 			ENDIF				; /ARCH_TYPE EQ ARCH_5150
 
-			IF KB_RESET NE 1
+			IF KB_RESET_HI EQ 1 OR KB_RESET NE 1
 ;----------------------------------------------------------------------------;
-; Do not hold the KB clock low during POST if keyboard is not always reset.
+; Don't hold the KB clock low during POST - reset must follow a clock high
+; period. Some 101-key keyboards (1390120) may not send AAh after a long clock
+; low hold (who knows why).
 ;
 PPI_B_BOOT	= PPI_B_BOOT OR MASK PBKC
 			ENDIF
@@ -3953,7 +3959,7 @@ RESET_PPI:
 ;----------------------------------------------------------------------------;
 ; Set up PPI port B
 ;
-	MOV	AL, PPI_B_BOOT		; KB hold low+disable, NMI on, spkr off
+	MOV	AL, PPI_B_BOOT		; KB clear+disable, NMI on, spkr off
 	OUT	PPI_B, AL			; send to 8255 Port B
 
 			IF ARCH_TYPE EQ ARCH_TD3300
@@ -8096,8 +8102,9 @@ INT_09_POST PROC
 	XOR	AX, AX
 	MOV	DS, AX
 			ENDIF
-	POST_FLAG_CLR PKI				; clear POST test int flag
-	IN	AL, PPI_A				; read keyboard scan from PPI
+	CALL	KB_READ_SCAN			; read scan code, ack and re-enable KB
+	MOV	AL, AH				; AL = scan code
+
 			IF EKB_EXT_RESET EQ 1
 ;----------------------------------------------------------------------------;
 ; XT 101 keyboards can return 0EAh on initial power on reset
@@ -8117,9 +8124,6 @@ EKB_EXT_CHK_DONE:
 	JNE	INT_09_POST_DONE			; jump if not expected AAh
 	POST_FLAG_SET PKI				; set POST keyboard test pass flag
 INT_09_POST_DONE:
-	IN	AL, PPI_B				; read keyboard status
-	OR	AL, MASK PBKB OR MASK PBKC	; set clear keyboard and enable clock
-	OUT	PPI_B, AL				; write to PPI Control Port B
 	JMP	INT_09_POST_EXIT			; INT_0E uses same exit, saves bytes
 INT_09_POST ENDP
 
