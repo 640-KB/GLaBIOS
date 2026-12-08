@@ -98,14 +98,14 @@ CPU_V20		EQU	'V'			; V20 only
 ;
 BOOT_TURBO		EQU	'T'
 BOOT_NORMAL		EQU	'N'
-BOOT_MEDIUM		EQU	'M'			; used by FE2010A
+BOOT_MEDIUM		EQU	'M'			; FE2010A ONLY with FE_3_SPD=1
 
 ;
 ; Turbo Switch Behavior
 ;
 TURBO_NONE		EQU	0			; fixed clock no turbo switching
-TURBO_STD		EQU	1			; standard PPI (1=turbo, 0=normal)
-TURBO_REV		EQU	2			; reversed PPI (0=turbo, 1=normal)
+TURBO_STD		EQU	1			; standard PPI (0=turbo, 1=normal)
+TURBO_REV		EQU	2			; reversed PPI (1=turbo, 0=normal)
 
 ;----------------------------------------------------------------------------;
 ; BIOS Product Info
@@ -178,8 +178,8 @@ CPU_TYPE		EQU	CPU_8088		; CPU_8088 or CPU_V20
 ;
 	IFNDEF TURBO_TYPE
 ;TURBO_TYPE		=	TURBO_NONE	; standard 4.77 MHz
-;TURBO_TYPE		=	TURBO_STD	; standard PPI 61h (1=turbo, 0=normal)
-TURBO_TYPE		=	TURBO_REV	; reversed PPI 61h (1=normal, 0=turbo)
+;TURBO_TYPE		=	TURBO_STD	; standard PPI 61h (0=turbo, 1=normal)
+TURBO_TYPE		=	TURBO_REV	; reversed PPI 61h (1=turbo, 0=normal)
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -698,7 +698,7 @@ KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 ;----------------------------------------------------------------------------;
 ; Additional Configuration for PCXT_MiSTer
 ;
-TURBO_TYPE		=	TURBO_STD		; enable Turbo features
+TURBO_TYPE		=	TURBO_REV		; enable Turbo features (cursor from MCAT4)
 ;FDC_ENABLE		=	0			; disable all INT 13h floppy support
 	ENDIF
 	ENDIF						; /IF ARCH_TYPE EQ ARCH_EMU
@@ -717,8 +717,8 @@ KB_EXT		=	0			; not implemented
 KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 MARTY_FAST_BOOT	=	0			; faster boot
 		IF ARCH_TYPE EQ ARCH_TURBO
-;TURBO_TYPE		=	TURBO_STD		; use high = turbo
-TURBO_TYPE		=	TURBO_REV		; use low = turbo
+;TURBO_TYPE		=	TURBO_STD		; use low = turbo
+TURBO_TYPE		=	TURBO_REV		; use high = turbo
 		ENDIF
 		IF MAX_RAM_AUTO EQ 1		; select max RAM from video switch
 ;POST_TEST_PIT_1	=	00			; disable to free code space
@@ -735,7 +735,7 @@ POST_TEST_DMA_TC0	=	0			; may not complete in time
 ;----------------------------------------------------------------------------;
 ; Configuration for the VirtualXT emulator
 ;
-TURBO_TYPE		=	TURBO_STD		; standard PPI 61h (1=turbo, 0=normal)
+TURBO_TYPE		=	TURBO_STD		; standard PPI 61h (0=turbo, 1=normal)
 MAX_RAM 		=	MAX_RAM_CGA		; 736 KB Max detectable low RAM
 MAX_RAM_AUTO	=	1			; select max RAM from video switch
 CGA_SNOW_REMOVE	=	0			; disable CGA snow removal
@@ -750,7 +750,7 @@ FDC_ENABLE		=	0			; disable INT 13h floppy support
 ; Configuration for Vendex 888-XT/PB88/Samsung Unknown
 ;
 BASIC_ROM		=	0			; disable to free code space
-TURBO_TYPE		=	TURBO_STD		; use inverse so toggle sets speed
+TURBO_TYPE		=	TURBO_REV		; PBTB 1 = turbo (C0h set from PBTB)
 ;MAX_RAM 		=	MAX_RAM_MDA		; if using integrated MDA
 	ENDIF
 
@@ -3799,6 +3799,7 @@ SETUP_AT_KBC PROC
 	IN	AL, ATKB_IO			; Read Data Port and discard (60h)
 	MOV	AL, 01100000B		; Write Command Byte to Keyboard Controller
 	OUT	ATKB_CMD, AL		; OUT Command Port (64h)
+	IO_DELAY				; necessary?
 	INC	AX				; PC Mode, Enable Interrupt (01100001b)
 	OUT	ATKB_IO, AL			; OUT Data Port (60h)
 SETUP_AT_KBC ENDP
@@ -4678,10 +4679,14 @@ SETTINGS_5150:
 SETTINGS_FE2010:
 	AND	AL, NOT MASK PBSW			; select register for PPI Bits 4-7
 	OUT	PPI_B, AL				; port 61H Control Register
+			IF BOOT_SPEED EQ BOOT_MEDIUM	; booting to medium?
+	MOV	AX, DBW <FE_CR <FE_CPU_CFG_MED,,,,1,>> ; AH = medium speed with FPU bit, clear AL
+			ELSE
 			IF PPI_B_BOOT AND MASK PBTB	; booting to turbo?
 	MOV	AX, DBW <FE_CR <,,,,1,>>	; AH = boot speed with FPU bit, clear AL
 			ELSE
 	MOV	AX, DBW <FE_CR <FE_SPD_LO,,,,1,>> ; AH = 4.77 MHz with FPU bit, clear AL
+			ENDIF
 			ENDIF
 	OUT	PPI_C, AL				; write 0 to port 62H Switch Register
 	IN	AL, PPI_C				; port 62H Switch Register
@@ -4890,8 +4895,7 @@ HELLO_WORLD:
 ;----------------------------------------------------------------------------;
 ; Set initial speed and cursor for Vendex 888-XT
 ;
-	IN	AL, PPI_B				; read PPI
-	CALL	TOGGLE_TURBO			; set speed according to PPI (reversed)
+	CALL	VEN888_SET_SPEED		; set speed and cursor from PPI turbo bit
 			ENDIF
 
 			IF POST_BANNER EQ 1
@@ -4912,10 +4916,7 @@ HELLO_WORLD:
 ;----------------------------------------------------------------------------;
 ; Jump over INT 02h fixed ORG to continue...
 ;
-		;IF ARCH_TYPE EQ ARCH_TD3300
-		;IF ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST
-		;IF IS_TURBO AND (ARCH_TYPE NE ARCH_TD3300 OR ARCH_TYPE NE ARCH_FE2010)
-			IF ARCH_TYPE EQ ARCH_TURBO AND ARCH_SUB_TYPE NE ARCH_VEN888
+			IF (ARCH_TYPE EQ ARCH_TURBO AND ARCH_SUB_TYPE NE ARCH_VEN888) OR ARCH_TYPE EQ ARCH_TD3300
 	JMP	SHORT POST_DETECT_PORTS
 			ELSE
 	JMP	NEAR PTR POST_DETECT_PORTS
@@ -5147,6 +5148,7 @@ MED_TO_LO:
 ;	Turbo: AL = xxxxx1xx	-> 3 (0011)
 ;	Slow:  AL = xxxxx0xx	-> 2 (0010)
 ;
+VEN888_SET_SPEED:
 	IN	AL, PPI_B				; read PPI
 	AND	AL, MASK PBTB			; AL = 4 (NZ) if turbo, 0 (ZF) if slow
 	XCHG	AX, CX				; save original turbo bit
