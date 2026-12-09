@@ -115,7 +115,7 @@ VER_NAME		EQU	'GLaBIOS'
 VER_NUM		EQU	'0.8b7'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'11/26/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'12/08/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
@@ -247,7 +247,7 @@ DRAM_REFRESH	=	18		; DRAM refresh divisor 1.193 MHz/18 = 66,287.87 Hz
 RAM_PARITY		=	1		; Enable RAM parity checking
 RAM_TEST_LONG	=	1		; Long RAM test on cold boot
 RAM_TEST_NONE	=	0		; Don't test or clear RAM at all
-RAM_SEG_TEST	=	1		; test RAM A14-A19 for missing/stuck lines
+POST_TEST_RAM_SEG	=	1		; test RAM A14-A19 for missing/stuck lines
 RAM_DIGITS		=	3		; Number of zero-padded digits for RAM (3 or 4)
 BASIC_ROM		=	1		; BASIC ROM support at 0F600h
 OPT_ROM_END		=	0FE00H	; Option ROM scan ending address (must be xx00)
@@ -842,6 +842,7 @@ ROM_SIZE_K		=	0+ROM_SIZE		; specify size from asm in K
 ROM_SIZE_K		=	8			; standard ROM size 8K
 	ENDIF
 
+KB_EXT_RELOCATE	=	0			; don't relocate EKB (default)
 	IF KB_EXT EQ 1
 KB_EXT_RELOCATE	=	ROM_SIZE_K GT 8 OR FDC_ENABLE EQ 0
 
@@ -879,6 +880,8 @@ POST_TEST_SEEK	=	0			; remove test seek code if no floppy
 	IF DRAM_REFRESH NE 18			; if not standard DRAM refresh divisor
 POST_TEST_DMA_TC0	=	0			; disable DMA TC0 test
 	ENDIF
+
+;FILL_BYTE		EQU	0FFH			; fill unused ROM space with this byte
 
 ;----------------------------------------------------------------------------;
 ; Secret Menu
@@ -1543,15 +1546,6 @@ FEAT3	RECORD F2C:1=CASSETTE,F2P:1=LIGHT_PEN,F2T:1=RANDOM_TAGLINE,F2H:1=POST_HD_P
 ;----------------------------------------------------------------------------;
 FEAT4 RECORD F2PR:1=POST_TEST_PIC_REG,F2PI:1=POST_TEST_PIC_INT,F2CK:1=POST_TEST_CHK_ROM,F2F:1=POST_TEST_FD,F2S:1=POST_TEST_SEEK,F2K1:1=POST_TEST_KB,F2K2:1=POST_TEST_KEY,F2P1:1=POST_TEST_PIT_1
 
-;----------------------------------------------------------------------------;
-; Encode Feature Bytes as STRUC
-;
-FEAT_BYTES	STRUC
-	DB	FEAT1 <>
-	DB	FEAT2 <>
-	DB	FEAT3 <>
-	DB	FEAT4 <>
-FEAT_BYTES	ENDS
 		ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -3069,73 +3063,121 @@ POST_CODE	MACRO	CODE
 		ENDM
 
 ;----------------------------------------------------------------------------;
-; BYTES_HERE - Track and enforce code/byte space around fixed ORGs
+; ASM_ML6 = MASM version:
+; 	1 = MASM 6/JWasm, 0 = MASM 5/TASM
 ;----------------------------------------------------------------------------;
-; Use to mark a block of free code space. Outputs assembly warning if code 
-; overruns NEXT_LBL, and defines LBL so space can be viewed. Values displayed
-; in generated listing.
-;
-; If BH_WARN defined, only a warning will be emitted and the build will 
-; continue.
-;
-;FILL_BYTE	EQU	0FFH		; Fill with byte (only works on MASM 5.x)
-
-	.LALL
-BYTES_HERE	MACRO	NEXT_LBL
-		LOCAL LBL
-
-BYTES_HERE_&NEXT_LBL = NEXT_LBL-$
-
-;;----------------------------------------------------------------------------;
-;; Handle for MASM 6/JWasm, since .ERR2 never runs
-;;
+ASM_ML6		=	0			;; assume MASM 5
 		IFDEF @Version
 		IF @Version GE 600
-		IFNDEF BH_WARN			; /DBH_WARN: don't exit with error
-	.ERRNZ	(BYTES_HERE_&NEXT_LBL LT 0) AND (0 - BYTES_HERE_&NEXT_LBL), < bytes over. Out of space at: NEXT_LBL>
+ASM_ML6		=	1			;; MASM 6 / JWasm MASM compat.
+		ENDIF
+		ENDIF
+
+;----------------------------------------------------------------------------;
+; If BH_WARN is defined/enabled, display a notice saying free space is not
+; checked and will not stop assembly on MASM 6/JWasm. These only know final
+; addresses at the end, so BH_WARN can't give a warning for each location.
+;----------------------------------------------------------------------------;
+		IF ASM_ML6 EQ 1
+		IFDEF BH_WARN
+		IF1
+	%OUT WARNING: BH_WARN is defined: free space (BIOS_ORG/BYTES_HERE) is not checked
 		ENDIF
 		ENDIF
 		ENDIF
 
-;;----------------------------------------------------------------------------;
-;; Handle for MASM 5.x
-;;
-		IFDEF BYTES_HERE_&NEXT_LBL
+;----------------------------------------------------------------------------;
+; BH_CHECK
+;----------------------------------------------------------------------------;
+; Emit error (or warning) if FREE (= TO_ADR - FROM_ADR) space is negative
+;
+; MASM 6/JWasm: .ERRNZ is checked with final values.
+; MASM 5/TASM: IF2 address compare. NOTE: both offsets must be >= 8000h,
+;	so all BIOS code must be 8000h-FFFFh (since MASM 5 may compare as signed).
+;----------------------------------------------------------------------------;
+BH_CHECK	MACRO	FREE, TO_ADR, FROM_ADR, MSG
+		IF ASM_ML6 EQ 1			;; MASM 6 / JWasm
+		IFNDEF BH_WARN			;; /DBH_WARN: don't exit with error
+	.ERRNZ	((FREE) LT 0) AND (0 - (FREE)), < bytes over. Out of space at: MSG>
+		ENDIF
+		ELSE					;; MASM 5.x
 		IF2
-		IF BYTES_HERE_&NEXT_LBL LT 0
+		IF (TO_ADR) LT (FROM_ADR)
 			IFNDEF BH_WARN
 		.ERR2
 			ENDIF
-	BYTES_HERE_OUT	NEXT_LBL,%($-NEXT_LBL)
-		ELSE
-		IFDEF FILL_BYTE
-			REPT BYTES_HERE_&NEXT_LBL
-	DB	FILL_BYTE
-			ENDM
+	BYTES_HERE_OUT	<MSG>,%((FROM_ADR) - (TO_ADR))
 		ENDIF
-		ENDIF
-		ENDIF
-		ENDIF
+		ENDIF					;; /IF2
+		ENDIF					;; /IF ASM_ML6 EQ 1
 		ENDM
 
 BYTES_HERE_OUT MACRO LBL, SZ
 	%OUT WARNING: Out of space at: &LBL (-SZ bytes)
 		ENDM
 
-;----------------------------------------------------------------------------;
-; ROM_FILL: optionally fill unused bytes in ROM with FF
-;----------------------------------------------------------------------------;
-;FILL_WORD	EQU	0FFFFH		; uncomment to enable
+	.LALL
 
+;----------------------------------------------------------------------------;
+; BIOS_ORG / BYTES_HERE - Check code space before a label
+;----------------------------------------------------------------------------;
+; Use instead of ORG for CSM fixed offsets (replaces old BYTES_HERE).
+;
+; Example: BIOS_ORG 0EC59H, INT_13
+;
+; Input:
+;	ADDR = ORG address/CSM offset)= (a formula must be in <>)
+;	NAME = (optional) label or symbol name. If specified, BYTES_HERE_NAME
+;	 is defined and shown in listing as free bytes before ADDR.
+;	 Note: forward ORG references only (not backward relocated ORGs or SEG ORGs)
+;	BH_WARN if defined, the build will not stop on an ORG overrun. MASM 5.x
+;	 prints a warning for each overrun. MASM 6/JWasm will only print a
+;	 notice that checks are disabled.
+;----------------------------------------------------------------------------;
+BIOS_ORG	MACRO	ADDR, NAME
+		LOCAL BO_FROM, BO_TO
+BO_FROM	LABEL BYTE				;; end of code before ADDR
+		ORG	ADDR
+BO_TO		LABEL BYTE
+		IFNB <NAME>
+BYTES_HERE_&NAME = BO_TO - BO_FROM
+	BH_CHECK	<BO_TO - BO_FROM>, BO_TO, BO_FROM, <NAME (ADDR)>
+		ELSE
+	BH_CHECK	<BO_TO - BO_FROM>, BO_TO, BO_FROM, <ADDR>
+		ENDIF
+		ENDM
+
+;----------------------------------------------------------------------------;
+; BYTES_HERE - Track and enforce code/byte space around fixed ORGs
+;----------------------------------------------------------------------------;
+; Defines BYTES_HERE_NEXT_LBL = free bytes. Check only (no ORG):
+; Input:
+;	NEXT_LBL = label to check for code overrun. Note: previous code must end
+;	 at or before NEXT_LBL.
+;----------------------------------------------------------------------------;
+BYTES_HERE	MACRO	NEXT_LBL
+		LOCAL BH_FREE
+BH_FREE = NEXT_LBL - $				;; forward NEXT_LBL - $ (JWasm)
+BYTES_HERE_&NEXT_LBL = BH_FREE
+	BH_CHECK	BH_FREE, NEXT_LBL, $, <NEXT_LBL>
+		ENDM
+
+;----------------------------------------------------------------------------;
+; ROM_FILL: optionally fill unused bytes in ROM with byte other than 00H
+;----------------------------------------------------------------------------;
 ROM_FILL	MACRO
-		IFDEF FILL_WORD
+		LOCAL FILL_WORD
+		IFDEF FILL_BYTE
+		IF FILL_BYTE NE 00H
+FILL_WORD	= DBW < FILL_BYTE, FILL_BYTE >
 		ORG	ROM_TOP_OFFSET	; top of ROM image
 .XLIST
 		REPT KBW < ROM_SIZE_K >	; in KB of ROM
 	DW	FILL_WORD
 		ENDM
 .LIST
-		ENDIF
+		ENDIF					;; /FILL_BYTE NE 00H
+		ENDIF					;; /IFDEF FILL_BYTE
 		ENDM
 
 ;----------------------------------------------------------------------------;
@@ -3661,10 +3703,10 @@ POWER_ON	PROC	FAR
 	JMP	_BOOT 			; FAR jump to power on routine
 POWER_ON	ENDP
 
-		ORG	0FFF5H
+	BIOS_ORG	0FFF5H
 REL_DATE 	DB	VER_DATE, 0		; Release date
 
-		ORG	0FFFEH
+	BIOS_ORG	0FFFEH
 ISA_TYPE	DB	ARCH_ID		; Architecture model
 
 		ORG	0FFFFH		; BIOS ROM checksum byte 
@@ -3712,7 +3754,10 @@ BIOS_TOP_E	EQU	$
 ; GLaBIOS build feature bytes (4)
 ; TODO: relocate this?
 ;----------------------------------------------------------------------------;
-	FEAT_BYTES <>			; encode build options
+	FEAT1	<>			; encode build options
+	FEAT2	<>
+	FEAT3	<>
+	FEAT4	<>
 		ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -3749,8 +3794,6 @@ INT_KB_CTRL_ALT_DEL:
 			ENDIF
 			ASSUME DS:NOTHING
 
-BYTES_HERE	BOOT
-
 			ASSUME CS:BIOS, DS:NOTHING, ES:NOTHING, SS:NOTHING
 ;----------------------------------------------------------------------------;
 ; F000:E05B: Beginning of boot execution
@@ -3762,7 +3805,7 @@ BYTES_HERE	BOOT
 ; https://stanislavs.org/helppc/cold_boot.html
 ; http://philipstorr.id.au/pcbook/book1/post.htm
 ;----------------------------------------------------------------------------;
-		ORG	0E05BH
+	BIOS_ORG	0E05BH, BOOT
 BOOT	PROC	NEAR
 
 ;----------------------------------------------------------------------------;
@@ -5419,8 +5462,6 @@ SET_EFLAG_FLP_RET:
 SET_EFLAG_FLP ENDP
 			ENDIF
 
-BYTES_HERE	INT_02
-
 ;----------------------------------------------------------------------------;
 ; INT 2 - NMI 
 ;----------------------------------------------------------------------------;
@@ -5428,7 +5469,7 @@ BYTES_HERE	INT_02
 ; halt. Exit if it was an 8087 exception as that should be intercepted by 
 ; a user coprocessor exception handler.
 ;----------------------------------------------------------------------------;
-		ORG 0E2C3H
+	BIOS_ORG	0E2C3H, INT_02
 INT_02 PROC
 	PUSH	AX
 	IN	AL, PPI_C 				; get PC0 register
@@ -6380,7 +6421,7 @@ BLOCK_LOOP:
 	JCXZ	BLOCK_LOOP_DONE			; exit if reached MAX_RAM
 	DEC	CX
 
-			IF RAM_SEG_TEST EQ 1
+			IF POST_TEST_RAM_SEG EQ 1
 ;----------------------------------------------------------------------------;
 ; Test for missing/stuck lines on A14-A19 or aliasing caused by misconfigured
 ; RAM cards.
@@ -7224,7 +7265,6 @@ EKB_INT_15_C0 ENDP
 
 		ENDIF					; /IF KB_EXT EQ 1
 
-BYTES_HERE	INT_19
 
 ;----------------------------------------------------------------------------;
 ; INT 19 - Bootstrap Loader
@@ -7238,7 +7278,7 @@ BYTES_HERE	INT_19
 ;	Transfer control to bootable MBR if success
 ;	INT 18H if failure
 ;----------------------------------------------------------------------------;
-		ORG 0E6F2H
+	BIOS_ORG	0E6F2H, INT_19
 INT_19 PROC
 			IF INT_19_EXP_BOOT EQ 1
 			ASSUME DS:NOTHING, ES:_IPL_SEG
@@ -7404,7 +7444,6 @@ INT_19 ENDP
 
 			ENDIF
 
-BYTES_HERE	INT_14
 
 ;----------------------------------------------------------------------------;
 ; INT 14 - BIOS COM Port Services
@@ -7425,7 +7464,7 @@ BYTES_HERE	INT_14
 ; https://stanislavs.org/helppc/int_14.html
 ; http://bos.asmhackers.net/docs/serial/
 ;----------------------------------------------------------------------------;
-		ORG 0E739H
+	BIOS_ORG	0E739H, INT_14
 INT_14 PROC
 			ASSUME DS:_BDA
 	STI 					; enable interrupts
@@ -7770,7 +7809,6 @@ POST_MDA		DB	'Mono', 0
 ;
 VID_MODE_TBL	DB	1, 3, 7	; Color 40x25, Color 80x25, Mono 80x25
 
-BYTES_HERE	INT_16
 
 ;----------------------------------------------------------------------------;
 ; INT 16 - Keyboard BIOS Services
@@ -7792,7 +7830,7 @@ BYTES_HERE	INT_16
 ;	that they take on the same two-byte key code as their 84-key counterparts
 ; 3) destroys any 101-key Character Codes not compatible with the 84-key keyboard
 ;----------------------------------------------------------------------------;
-		ORG 0E82EH
+	BIOS_ORG	0E82EH, INT_16
 INT_16 PROC
 		ASSUME DS:_BDA
 			IF KB_HLT_WAIT EQ 1
@@ -8181,7 +8219,6 @@ KB_CTRL_SCAN_TBL LABEL BYTE
 L_INT_KB_CTRL_ASC_TBL	EQU ($-INT_KB_CTRL_ASC_TBL)/2	; 12 total
 L_KB_CTRL_SCAN_TBL	EQU ($-KB_CTRL_SCAN_TBL)/2-1	; 6
 
-BYTES_HERE	INT_09
 
 ;----------------------------------------------------------------------------;
 ; INT 9 - Keyboard Interrupt IRQ1 (Hardware Handler)
@@ -8248,7 +8285,7 @@ _KB_BUF_TL	EQU	WORD PTR [SI][KB_BUF_TL-KB_FLAGS2]
 _KB_BUF_ST	EQU	WORD PTR [SI][KB_BUF_ST-KB_FLAGS2]
 _KB_BUF_EN	EQU	WORD PTR [SI][KB_BUF_EN-KB_FLAGS2]
 
-		ORG 0E987H
+	BIOS_ORG	0E987H, INT_09
 INT_09 PROC
 			ASSUME DS:_BDA, ES:BIOS
 	PUSH	AX						; save AX first
@@ -9008,9 +9045,8 @@ L_INT_KB_ALT_SKIP	EQU $-INT_KB_ALT_SKIP
 ;----------------------------------------------------------------------------;
 ; Resume scancode table at 45H (word aligned)
 ;
-	.ERRNZ	($-KEY_SCAN_TBL) GT (45H * 2)	; double-check tables above
-								; *must* fit in the F1-F10 hole
-		ORG	KEY_SCAN_TBL + 45H * 2
+	BIOS_ORG	<KEY_SCAN_TBL + 45H * 2>	; tables above *must* fit in the
+								;  F1-F10 hole
 KEY_SCAN_TBL_HIGH	LABEL BYTE
 	DB	2 DUP(45H OR 80H)			; 45H		*Num Lock
 	DB	2 DUP(46H OR 80H)			; 46H		*Scroll Lock
@@ -9036,7 +9072,6 @@ L_KEY_SCAN_TBL EQU $-KEY_SCAN_TBL
 				ASSUME DS:NOTHING, ES:NOTHING
 INT_09 ENDP
 
-BYTES_HERE	INT_13
 
 ;----------------------------------------------------------------------------;
 ; INT 13H - Diskette BIOS Services
@@ -9097,7 +9132,7 @@ _FD_MEDIA_ST	EQU	_FD_LAST_OP[FD_MEDIA_ST-FD_LAST_OP]	; FD_MEDIA_ST
 _FD_TIMER		EQU	([DI][TIMER-FD_LAST_OP])		; TIMER
 _FDC_LAST_ST	EQU	([DI][FDC_LAST_ST-FD_LAST_OP])	; FDC_LAST_ST
 
-		ORG 0EC59H
+	BIOS_ORG	0EC59H, INT_13
 			IF FDC_ENABLE EQ 1
 INT_13 PROC
 		ASSUME DS:_BDA
@@ -9293,10 +9328,10 @@ FDC_DMA_BOUND:
 ;	- Check if drive is valid? Check if exists in BDA and not a hard drive
 ;----------------------------------------------------------------------------;
 FDC_CMD_TBL LABEL BYTE
-	DB	FDC_CB <1,,1,FDC_CMD_RD>	; 2 FDC Read - MT, MFM, Skip deleted
-	DB	FDC_CB <1,,0,FDC_CMD_WR>	; 3 FDC Write - Multi-Track, MFM
-	DB	FDC_CB <1,,1,FDC_CMD_RD>	; 4 FDC Verify - MT, MFM, Skip deleted
-	DB	FDC_CB <0,,0,FDC_CMD_FMT>	; 5 FDC Format - Single-Track, MFM
+	FDC_CB	<1,,1,FDC_CMD_RD>	; 2 FDC Read - MT, MFM, Skip deleted
+	FDC_CB	<1,,0,FDC_CMD_WR>	; 3 FDC Write - Multi-Track, MFM
+	FDC_CB	<1,,1,FDC_CMD_RD>	; 4 FDC Verify - MT, MFM, Skip deleted
+	FDC_CB	<0,,0,FDC_CMD_FMT>	; 5 FDC Format - Single-Track, MFM
 
 INT_13_2_5 PROC
 	XCHG	AL, AH				; AL = function, AH = sectors to read
@@ -10056,9 +10091,7 @@ INT_1E_PARAM PROC
 	RET
 INT_1E_PARAM ENDP
 
-BYTES_HERE	INT_0E
-
-		ORG 0EF57H				; INT_0E CSM ORG
+	BIOS_ORG	0EF57H, INT_0E		; INT_0E CSM ORG
 
 			ELSE
 ;----------------------------------------------------------------------------;
@@ -10250,8 +10283,6 @@ INT_15_SYS_CONF	DW	SIZE INT_15_SYS_C
 INT_13_END:						; start offset for KB relocate
 INT_13_SZ	EQU	$-INT_13
 
-BYTES_HERE	INT_1E
-
 ;----------------------------------------------------------------------------;
 ; INT 1E - Disk Initialization Parameter Table Vector
 ;----------------------------------------------------------------------------;
@@ -10276,7 +10307,7 @@ BYTES_HERE	INT_1E
 ; https://stanislavs.org/helppc/765.html
 ; https://stanislavs.org/helppc/int_1e.html
 ;----------------------------------------------------------------------------;
-		ORG 	0EFC7H
+	BIOS_ORG	0EFC7H, INT_1E
 				IF ARCH_ID EQ 0FBH OR FD_DBT_FAST EQ 1
 INT_1E	DBT 	<DNB <13, 15>, 0010B, 37, 2, 8, 42, 0FFH, 80, 0F6H, 15, 4>
 				ELSE
@@ -10301,7 +10332,7 @@ INT_1E	DBT 	<DNB <12, 15>, 0010B, 37, 2, 8, 42, 0FFH, 80, 0F6H, 25, 4>
 ; - Do the function call
 ; - Get port status and return in AH for any valid calls.
 ;----------------------------------------------------------------------------;
-		ORG 0EFD2H
+	BIOS_ORG	0EFD2H
 INT_17 PROC
 		ASSUME DS:_BDA
 	STI 						; enable interrupts
@@ -10480,12 +10511,11 @@ HIDE_CURSOR ENDP
 SHOW_CURSOR ENDP
 CRLF_SHOW_CURSOR ENDP
 
-BYTES_HERE	INT_10_JMP
 
 ;----------------------------------------------------------------------------;
 ; INT 10h - Function Jump Table
 ;----------------------------------------------------------------------------;
-		ORG 0F045H
+	BIOS_ORG	0F045H, INT_10_JMP
 INT_10_JMP LABEL WORD
 	DW	OFFSET INT_10_0		; AH = 0 - Set video mode
 	DW	OFFSET INT_10_1		; AH = 1 - Set cursor type
@@ -10521,7 +10551,7 @@ L_INT_10_JMP	EQU	($-INT_10_JMP)/2
 ;
 ; Thx to @Raffzahn for "clean room" specs for various display routines.
 ;----------------------------------------------------------------------------;
-		ORG 0F065H
+	BIOS_ORG	0F065H
 INT_10 PROC
 	STI					; enable interrupts
 	CMP	AH, L_INT_10_JMP-1	; function valid?
@@ -10584,14 +10614,13 @@ INT_10_IS_CGA80 ENDP
 
 POST_RSEP		DB	POST_R, 0		; POST screen field right separator
 
-BYTES_HERE	INT_1D
 
 ;----------------------------------------------------------------------------;
 ; INT 1D - Video mode register value table 
 ;----------------------------------------------------------------------------;
 ; https://stanislavs.org/helppc/6845.html
 ;----------------------------------------------------------------------------;
-		ORG 0F0A4H					; 116 bytes
+	BIOS_ORG	0F0A4H, INT_1D			; 116 bytes
 INT_1D PROC
 
 ; 40x25 CGA text
@@ -12958,7 +12987,6 @@ EKB_INT_16_1 ENDP
 			ENDIF
 			ENDIF			; /IF KB_EXT EQ 1
 
-BYTES_HERE	INT_12
 
 ;----------------------------------------------------------------------------;
 ; INT 12H - Memory Size Determination
@@ -12966,7 +12994,7 @@ BYTES_HERE	INT_12
 ; Output
 ;	AX = number of contiguous 1k memory blocks found at startup
 ;----------------------------------------------------------------------------;
-		ORG 0F841H
+	BIOS_ORG	0F841H, INT_12
 INT_12 PROC
 		ASSUME DS:_BDA
 	STI 					; interrupts on
@@ -12984,7 +13012,7 @@ INT_12 ENDP
 ; Output
 ;	AX = data stored at BIOS Data Area location 0040:0010
 ;----------------------------------------------------------------------------;
-		ORG 0F84DH
+	BIOS_ORG	0F84DH
 INT_11 PROC
 		ASSUME DS:_BDA
 	STI 					; interrupts on
@@ -13011,7 +13039,7 @@ INT_11 ENDP
 ; http://www.ctyme.com/intr/int-15.htm
 ; http://www.techhelpmanual.com/212-int_15h__at_extended_services___apm.html
 ;----------------------------------------------------------------------------;
-		ORG 0F859H
+	BIOS_ORG	0F859H
 INT_15 PROC
 	STI					; return with interrupts enabled
 			IF CASSETTE EQ 1
@@ -14027,6 +14055,7 @@ INT_10_4 ENDP
 ;----------------------------------------------------------------------------;
 		IF KB_EXT EQ 1		; only if EKB
 		IF KB_EXT_RELOCATE NE 0	; and KB relocatable
+BYTES_HERE	OPTIONS			; actual space since EKB code moves below
 		IF FDC_ENABLE EQ 0	; or if no INT 13h, use that space
 			ORG	OFFSET INT_13_END
 			ALIGN	4		; give additional space (just in case)
@@ -14995,9 +15024,14 @@ INT_EKB_CTLALT_DONE:
 INT_EKB_CTLALT ENDP
 
 EKB_INT ENDP
+		IF KB_EXT_RELOCATE NE 0
+		IF FDC_ENABLE EQ 0
+BYTES_HERE	INT_1E				; relocated EKB must end before INT 1Eh
+		ELSE
+BYTES_HERE	BIOS_TOP				; relocated EKB must end below E000h
+		ENDIF
+		ENDIF					; /IF KB_EXT_RELOCATE NE 0
 			ENDIF				; /IF KB_EXT EQ 1
-
-BYTES_HERE	OPTIONS				; various options here
 
 ;----------------------------------------------------------------------------;
 ; INT 1F - 8x8 Font bitmaps (CGA characters 00-7FH)
@@ -15005,7 +15039,11 @@ BYTES_HERE	OPTIONS				; various options here
 ; Fonts by VileR, The Ultimate Oldschool PC Font Pack (CC BY-SA 4.0),
 ; used with permission. https://int10h.org/oldschool-pc-fonts/
 ;----------------------------------------------------------------------------;
-		ORG 0FA6EH
+		IF KB_EXT EQ 1 AND KB_EXT_RELOCATE NE 0
+	BIOS_ORG	0FA6EH			; note: OPTIONS checked before EKB moved
+		ELSE
+	BIOS_ORG	0FA6EH, OPTIONS		; various byte-hungry options here
+		ENDIF
 OPTIONS:
 GFX_CHARSET LABEL BYTE
 
@@ -15283,7 +15321,7 @@ GFX_CHARSET LABEL BYTE
 ; INT 1A,0   Read system clock counter
 ; INT 1A,1   Set system clock counter
 ;----------------------------------------------------------------------------;
-		ORG 0FE6EH
+	BIOS_ORG	0FE6EH
 INT_1A PROC
 		ASSUME DS:_BDA
 	STI						; enable interrupts
@@ -15351,7 +15389,6 @@ INT_08_MOTOR_OFF:
 	OUT	DX, AL 				; write to controller
 	JMP	SHORT INT_08_INT_1C
 
-BYTES_HERE	INT_08
 
 ;----------------------------------------------------------------------------;
 ; INT 8 - Timer
@@ -15367,7 +15404,7 @@ BYTES_HERE	INT_08
 ; IMPORTANT NOTE: ROM BASIC's INT 1CH handler clobbers DX, so DX
 ; MUST be call-preserved here.
 ;----------------------------------------------------------------------------;
-		ORG 0FEA5H
+	BIOS_ORG	0FEA5H, INT_08
 INT_08 PROC
 		ASSUME DS:_BDA
 	PUSH	AX 					; save AX, DX, DS and DI
@@ -15442,7 +15479,6 @@ INT_08_PROC ENDP
 ;
 NL_Z			DB	CR, LF, 0		; one NL, null term'd
 
-BYTES_HERE	VECTOR_TABLE
 
 ;----------------------------------------------------------------------------;
 ; Interrupt Vector Table - These fill the IVT prior to bootstrap
@@ -15450,7 +15486,7 @@ BYTES_HERE	VECTOR_TABLE
 ; Each ISR is found at the compatibility offset described here:
 ; https://www.intel.com/content/dam/doc/reference-guide/efi-compatibility-support-module-specification-v097.pdf
 ;----------------------------------------------------------------------------;
-		ORG 0FEE3H
+	BIOS_ORG	0FEE3H, VECTOR_TABLE
 VECTOR_TABLE PROC
 	DW  OFFSET INT_IRQ 		; INT 00
 	DW  OFFSET INT_IRQ 		; INT 01
@@ -15464,7 +15500,7 @@ VECTOR_TABLE PROC
 ;----------------------------------------------------------------------------;
 ; Compatibility fixed ORG for INT 08 - 1Eh
 ;
-		ORG 0FEF3H
+	BIOS_ORG	0FEF3H
 	DW  OFFSET INT_08 		; INT 08	IRQ0 System timer
 	DW  OFFSET INT_09_POST		; INT 09	IRQ1 Keyboard IRQ (during POST)
 	DW  OFFSET INT_IRQ		; INT 0A	IRQ2 Reserved
@@ -15502,7 +15538,7 @@ VECTOR_TABLE ENDP
 ; Output:
 ;	INT_LAST = last interrupt or 0FFh if non-hardware/unknown interrupt
 ;----------------------------------------------------------------------------;
-		ORG 0FF23H
+	BIOS_ORG	0FF23H
 INT_IRQ PROC
 			ASSUME DS:_BDA_ABS
 	PUSH	AX
@@ -15538,12 +15574,11 @@ POST_VIDEO		DB	'Video', 0
 				ENDIF
 POST_NONE		DB	'None', 0	; must be contiguous to POST_VIDEO
 
-BYTES_HERE	INT_RET
 
 ;----------------------------------------------------------------------------;
 ; INT_RET - Handle placeholder software interrupts
 ;----------------------------------------------------------------------------;
-		ORG 0FF53H
+	BIOS_ORG	0FF53H, INT_RET
 INT_RET PROC
 	IRET
 INT_RET ENDP
@@ -15573,7 +15608,7 @@ INT_RET ENDP
 ;	8. Restore screen cursor position
 ;	9. Set BDA status to either success (0) or error (-1)
 ;----------------------------------------------------------------------------;
-		ORG 0FF54H
+	BIOS_ORG	0FF54H
 INT_05 PROC
 			ASSUME ES:_DOS_DAT
 	CLD						; string direction forward
@@ -15714,12 +15749,11 @@ FPU_TEST_DONE:
 	RET
 HAS_FPU ENDP
 
-BYTES_HERE	VER
 
 ;----------------------------------------------------------------------------;
 ; Version and Build Strings
 ;----------------------------------------------------------------------------;
-		ORG	0FFE0H
+	BIOS_ORG	0FFE0H, VER
 VER 	DB	'Ver: '
 	DB	VER_NUM
 	DB	'-'				; Show CPU type and
