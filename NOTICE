@@ -1,0 +1,40 @@
+GLaBIOS (General Libraries and Basic Input Output System)
+Copyright (c) 2022-2026, 640KB and contributors
+
+Licensed under the GNU General Public License v3.0 or later (see LICENSE).
+
+This product includes third-party material under the following terms.
+
+----------------------------------------------------------------------------
+8x8 character fonts (GLABIOS.ASM, INT 1F font table)
+----------------------------------------------------------------------------
+  "Bm437 ACM VGA 8x8" (default) and "Bm437 Apricot 200L" (OEM_FONT build
+  option), from The Ultimate Oldschool PC Font Pack by VileR, used with
+  permission.
+  https://int10h.org/oldschool-pc-fonts/
+
+  Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+  (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+
+  The fonts are converted to assembler data, unmodified.
+
+----------------------------------------------------------------------------
+PIT millisecond delay (GLABIOS.ASM, IO_DELAY_MS)
+----------------------------------------------------------------------------
+  Based on a contribution by @Raffzahn on Retrocomputing Stack Exchange.
+  https://retrocomputing.stackexchange.com/a/24874/21323
+
+  Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+  (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+
+  Adapted for GLaBIOS.
+
+----------------------------------------------------------------------------
+V40 and AT keyboard controller setup (GLABIOS.ASM, SETUP_V40, SETUP_AT_KBC)
+----------------------------------------------------------------------------
+  Based on a contribution by Jack Zeal (@Hak Foo), GitHub PR #19, used with
+  permission. The author released his own additions to the V40 BIOS project
+  as public domain.
+  https://gitlab.com/hakfoo1/v40-bios
+
+  Adapted for GLaBIOS.
