@@ -218,6 +218,9 @@ UNITS_IEC		=	0		; 0=period-correct "KB" or 1=modern IEC "KiB"
 POST_VID_HGC	=	0		; show/detect MDA vs HGC (Herc) on POST
 POST_BEEP		=	1		; beep after POST
 REBOOT_BEEP		=	1		; beep after WARM reboot
+BEEP_DEFAULT	EQU	BEEP_A5	; default beep (A5)
+BEEP_ERR_HIGH	EQU	BEEP_F5	; POST error alternating error beeps
+BEEP_ERR_LOW	EQU	BEEP_C5	;   C5-F5 (perfect fourth)
 
 ;----------------------------------------------------------------------------;
 ; Enable/Disable POST tests (not all tests can be enabled due to 8K ROM space)
@@ -1047,21 +1050,17 @@ QUARTER		EQU	0ACH			; 1/4
 BEEP_C4		EQU	4561			; Middle C4 (261.626 Hz) (4560.65)
 BEEP_A4		EQU	2712			; A4 (440.000 Hz)   (2711.78)
 BEEP_B4		EQU	2416 			; B4 (493.883 Hz)   (2415.92)
-BEEP_C5		EQU	2280			; C5 (523.251 Hz)   (2280.32)
+BEEP_C5		EQU	BEEP_C4 / 2		; C5 (523.251 Hz)   (2280.32)
 BEEP_D5		EQU	2032			; D5 (587.329 Hz)   (2031.54)
 BEEP_E5		EQU	1810			; E5 (659.255 Hz)   (1809.89)
 BEEP_F5		EQU	1708			; F5 (698.456 Hz)   (1708.31)
 BEEP_G5		EQU	1522			; G5 (783.991 Hz)   (1521.93)
-BEEP_A5		EQU	1356			; A5 (880.000 Hz)   (1355.89)
-BEEP_B5		EQU	1208			; B5 (987.766 Hz)   (1207.96)
-BEEP_C6		EQU	1140			; C6 (1046.50 Hz)   (1140.16)
+BEEP_A5		EQU	BEEP_A4 / 2		; A5 (880.000 Hz)   (1355.89)
+BEEP_B5		EQU	BEEP_B4 / 2		; B5 (987.766 Hz)   (1207.96)
+BEEP_C6		EQU	BEEP_C5 / 2		; C6 (1046.50 Hz)   (1140.16)
 BEEP_1K		EQU	1193			; ~1 KHz tone       (1193.18)
 BEEP_1K7		EQU	1184			; ~1007 Hz (cassette 1 bit)
 BEEP_2K		EQU	BEEP_1K7 / 2	; ~2015 Hz (cassette 0 bit)
-
-BEEP_DEFAULT	EQU	BEEP_A5		; default beep
-BEEP_ERR_HIGH	EQU	BEEP_F5		; perfect fourth apart for
-BEEP_ERR_LOW	EQU	BEEP_C5		;  alternating error beeps
 
 ;----------------------------------------------------------------------------;
 ; PC ISA (Instruction Set Architecture) I/O Port Addresses
