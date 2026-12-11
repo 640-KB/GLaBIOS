@@ -236,6 +236,7 @@ POST_TEST_FD	=	1		; POST Floppy Drive Test
 POST_TEST_SEEK	=	1		; POST Seek Floppy Drives
 POST_TEST_KB	=	1		; POST Keyboard Test (PKI)
 POST_TEST_KEY	=	1		; POST Key Test (PKEY)
+POST_TEST_VID_MEM	=	0		; POST MDA/CGA ram test
 
 ;----------------------------------------------------------------------------;
 ; Advanced Options (may void your warranty)
@@ -443,6 +444,7 @@ KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
 KB_PAUSE_BRK	=	1			; OEM behavior
+POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	ENDIF
 
 ;----------------------------------------------------------------------------;
@@ -460,6 +462,7 @@ KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
 KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
+POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
 KB_EXT		=	1			; Extended Keyboard support
@@ -4930,13 +4933,32 @@ HALT_BEEP_2:
 VID_MODE_OK:
 	TEST	DL, MASK VID			; is SW1 mode 00?
 	JZ	RESET_VIDEO_DONE			; if custom video ROM, skip reset
-	MOV	BX, OFFSET VID_MODE_TBL[-1]	; AL = BDA video type, BX = mode table
-	XLAT	CS:[BX]				; AL = INT 10H video mode
+
+			IF POST_TEST_VID_MEM EQ 1
+;----------------------------------------------------------------------------;
+; Optionally test CGA/MDA video memory on COLD boot
+;
+	MOV	BX, SEG _MDA_MEM			; BX = MDA memory segment (0B000H)
+	JPE	POST_VID_MEM			; is MDA (SW1 = 11b)?
+	MOV	BH, 0B8H				; BX = CGA memory segment (0B800H)
+POST_VID_MEM:
+	JWB	POST_TEST_VID_MEM_DONE		; skip on WARM boot
+	PUSH	ES
+	MOV	ES, BX				; ES:[0000] 16K segment to test
+	XCHG	AX, BX				; save AX
+	CALL	MEM_TEST				; ZF and AX = 0 if pass, NZ if fail
+	XCHG	AX, BX				; restore AX
+	POP	ES
+	MOV	BL, BEEP_SL <3,4>			; Beep 3 long, 4 short
+	JNZ	HALT_BEEP_2				; halt and beep if fail
+POST_TEST_VID_MEM_DONE:
+			ENDIF
 
 ;----------------------------------------------------------------------------;
 ; Clear screen and reset the video display
 ;
-RESET_VIDEO:
+	MOV	BX, OFFSET VID_MODE_TBL[-1]	; AL = BDA video type, BX = mode table
+	XLAT	CS:[BX]				; AL = INT 10H video mode
 	INT	10H					; AH = 0 - Set Video Mode
 RESET_VIDEO_DONE:
 
