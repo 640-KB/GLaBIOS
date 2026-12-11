@@ -545,6 +545,7 @@ FE_3_SPD		=	1			; toggle through all three speeds
 FE_SPD_MED_ONLY	=	0			; FE2010 (not A) or 7.15 MHZ CPU only
 ;FE_BASE_MEM	=	256			; Force base MB RAM 512K or 256K
 							;  ONLY use if ISA RAM installed
+;BOOT_SPEED		=	BOOT_MEDIUM		; set alternate boot speed (if 3 speeds)
 TURBO_TYPE		=	TURBO_REV		; FE2010A always use reverse
 POST_TEST_PIT_1	=	0			; FE2010A chipset cannot read timer 1
 SW1_FLP		=	01b			; SW1 5/6 Max # of floppy drives (0-1)
@@ -881,7 +882,7 @@ POST_TEST_SEEK	=	0			; remove test seek code if no floppy
 POST_TEST_DMA_TC0	=	0			; disable DMA TC0 test
 	ENDIF
 
-;FILL_BYTE		EQU	0FFH			; fill unused ROM space with this byte
+FILL_BYTE		EQU	0FFH			; fill unused ROM space with this byte
 
 ;----------------------------------------------------------------------------;
 ; Secret Menu
@@ -1958,7 +1959,7 @@ DMA_SMR RECORD	SMCLR:6,SMCH:2
 ;        1 		- SNGL: 1 = Single mode (no cascading PICs or ICW3)
 ;         1		- IC4:  1 = ICW4 Needed
 ;----------------------------------------------------------------------------;
-ICW1	RECORD	D4:4=1, LTIM:1, ADI:1, SNGL:1=1, IC4:1=1
+ICW1	RECORD	D4I:4=1, LTIM:1, ADI:1, SNGL:1=1, IC4:1=1
 
 ; ICW2:
 ;  00001 		- T7-T3: Interrupt Vector Address:
