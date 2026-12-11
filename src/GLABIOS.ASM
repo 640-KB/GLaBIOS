@@ -497,7 +497,7 @@ RAM_DIGITS		=	4			; display RAM as four digits
 INT_10_EXP_GFX	=	0			; disable (not enough ROM space for now)
 		ENDIF
 ;ROM_SIZE		EQU	9			; optionally extend ROM size to 9K
-;FDC_ENABLE		=	0			; OR remove FDC to enable EXT_KB
+;FDC_ENABLE		=	0			; OR remove FDC to enable KB_EXT
 							;  if using GLaDISK for floppy
 		ENDIF
 
@@ -885,6 +885,7 @@ POST_TEST_SEEK	=	0			; remove test seek code if no floppy
 POST_TEST_DMA_TC0	=	0			; disable DMA TC0 test
 	ENDIF
 
+EXT_KB		EQU	'e'			; extended KB designator
 FILL_BYTE		EQU	0FFH			; fill unused ROM space with this byte
 
 ;----------------------------------------------------------------------------;
@@ -3693,12 +3694,31 @@ BIOS    	SEGMENT
 ROM_TOP	LABEL NEAR			; start of physical ROM
 
 ;----------------------------------------------------------------------------;
+; Version and Build Strings
+;----------------------------------------------------------------------------;
+	BIOS_ORG	0FFE0H
+VER 	DB	'Ver: '
+	DB	VER_NUM
+	DB	'-'				; Show CPU type and
+	DB	CPU_TYPE			; architecture target
+	DB	ARCH_TYPE
+			IF ARCH_SUB_TYPE NE 0
+	DB	ARCH_SUB_TYPE		; add optional ARCH sub-identifier
+			ELSE
+				IF KB_EXT EQ 1
+	DB	EXT_KB			; designate KB_EXT
+				ENDIF
+			ENDIF
+	DB	' '				; space before date
+	DB	0
+
+;----------------------------------------------------------------------------;
 ; F000:FFF0: 8086 power-on reset vector
 ;----------------------------------------------------------------------------;
 ; The x86 CPU begins code execution at hard-coded address FFFF:0000.
 ; This is that address. Welcome to the party!
 ;----------------------------------------------------------------------------;
-		ORG	0FFF0H
+	BIOS_ORG	0FFF0H, POWER_ON
 POWER_ON	PROC	FAR
 	JMP	_BOOT 			; FAR jump to power on routine
 POWER_ON	ENDP
@@ -15749,23 +15769,7 @@ FPU_TEST_DONE:
 	RET
 HAS_FPU ENDP
 
-
-;----------------------------------------------------------------------------;
-; Version and Build Strings
-;----------------------------------------------------------------------------;
-	BIOS_ORG	0FFE0H, VER
-VER 	DB	'Ver: '
-	DB	VER_NUM
-	DB	'-'				; Show CPU type and
-	DB	CPU_TYPE			; architecture target
-	DB	ARCH_TYPE
-			IF ARCH_SUB_TYPE NE 0
-	DB	ARCH_SUB_TYPE		; add optional ARCH sub-identifier
-			ENDIF
-	DB	' '				; space before date
-	DB	0
-
-BYTES_HERE	POWER_ON
+BYTES_HERE	VER
 
 BIOS		ENDS
 
