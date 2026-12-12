@@ -112,10 +112,10 @@ TURBO_REV		EQU	2			; reversed PPI (1=turbo, 0=normal)
 ;
 VER_NAME		EQU	'GLaBIOS'
 	IFNDEF VER_NUM
-VER_NUM		EQU	'0.8b7'		; (max 5 chars)
+VER_NUM		EQU	'0.8b8'		; (max 5 chars)
 	ENDIF
 	IFNDEF VER_DATE
-VER_DATE		EQU	'12/08/26'		; must be MM/DD/YY per Intel CSM
+VER_DATE		EQU	'12/12/26'		; must be MM/DD/YY per Intel CSM
 	ENDIF
 COPY_YEAR		EQU	'2022-26'		; Copyright year range
 
