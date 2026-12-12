@@ -126,10 +126,6 @@ COPY_YEAR		EQU	'2022-26'		; Copyright year range
 ;
 ; Not all options can be combined due to very limited ROM code space of 8K,
 ; and fitting within fixed compatibility ORGs.
-;
-; For experimenting with build options, it's highly recommended to use
-; MASM 5 as it will not build if code space is exceeded. Due to differences
-; in MASM 6, this does not work and can produce a totally broken build.
 ;----------------------------------------------------------------------------;
 
 ;----------------------------------------------------------------------------;
@@ -5007,7 +5003,7 @@ HELLO_WORLD:
 ;----------------------------------------------------------------------------;
 ; Jump over INT 02h fixed ORG to continue...
 ;
-			IF (ARCH_TYPE EQ ARCH_TURBO AND ARCH_SUB_TYPE NE ARCH_VEN888) OR ARCH_TYPE EQ ARCH_TD3300
+			IF (ARCH_TYPE EQ ARCH_TURBO AND ARCH_SUB_TYPE NE ARCH_VEN888) OR (ARCH_TYPE EQ ARCH_TD3300 AND ARCH_SUB_TYPE EQ ARCH_NEST)
 	JMP	SHORT POST_DETECT_PORTS
 			ELSE
 	JMP	NEAR PTR POST_DETECT_PORTS
