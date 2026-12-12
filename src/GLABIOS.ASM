@@ -270,11 +270,8 @@ FDC_ERR_SEC_CT	=	0		; On error, 0=always return 0 sectors
 KB_HLT_WAIT		=	1		; Halt CPU during KB wait
 KB_BUF_BDA		=	0		; 1=use BDA KB buffer ptrs (40:80-83)
 						;   0=static offsets (-3 bytes)
-	IF CPU_TYPE EQ CPU_V20
 KB_PAUSE_BRK	=	1		; Ctrl-Break during Pause only ends Pause
-	ELSE					;   (no INT 1Bh) (+5 bytes)
-KB_PAUSE_BRK	=	0		; disable on 8088 (not enough ROM space)
-	ENDIF
+						;   (no INT 1Bh) (+5 bytes)
 INT_19_BOOT_HD	=	0		; Try IPL to floppy then hard drive (80h)
 MBR_CHECK		=	0		; Verify magic number of DOS MBR at boot
 						;   note: DOS 1.0 does not use MBR, so
@@ -324,7 +321,7 @@ EKB_ASSUME_EXT	=	0		; assume 101-key KB at POST (KB_EXT, no EAh)
 EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_15_CONF	=	1		; handle INT 15, C0H System Config
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
-EKB_E1_PAUSE	=	0		; Pause key: discard fake Ctrl (E1 1D), pause
+EKB_E1_PAUSE	=	1		; Pause key: discard fake Ctrl (E1 1D), pause
 						;   on E1 xx 45 (+8 bytes... doesn't fit yet)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
@@ -439,7 +436,6 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
-KB_PAUSE_BRK	=	1			; OEM behavior
 POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	ENDIF
 
@@ -457,7 +453,6 @@ KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
 ROM_SCAN_IMR	=	0			; OEM behavior
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
@@ -578,7 +573,6 @@ EKB_CA_BRK_BOTH	=	1			; Workaround for NuXT's AT2XT that sends
 							;  only E0 for Win keys.
 POST_OPT_ROM_END	=	0F800H		; don't show bundled opt ROMs on POST
 KB_RESET_TWICE	=	0			; nothing good can come of this
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 EKB_E1_PAUSE	=	1			; fits on NuXT
 	ENDIF
 
@@ -630,7 +624,6 @@ INIT_V40		=	1			; Init V40 config registers
 POST_ERR_WAIT	=	0			; 0=only warn POST errors (since DMA
 							;   and FDC are optional)
 INT_19_BOOT_HD	=	1			; Try IPL to floppy then HD
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 	ENDIF
 
 	IF ARCH_TYPE EQ ARCH_LASER
@@ -660,7 +653,6 @@ INIT_AT_KBC		=	1			; init AT type KB controller
 KB_FILTER_SC	=	1			; Filter KB make/break code >= 70h
 SW1_VID		=	10b			; SW1 5/6 ON/OFF Video Type CGA 80
 TURBO_TYPE		=	TURBO_NONE		; disable Turbo features
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 EKB_E1_PAUSE	=	1			; fits on Book8088
 			IF FDC_ENABLE EQ 1
 SW1_FLP		=	01b			; SW1 7/8 Max # of floppy drives (0-3)
@@ -697,7 +689,6 @@ RAM_PARITY		=	0			; disable memory parity/IO check
 
 TURBO_TYPE		=	TURBO_NONE		; disable Turbo features
 MAX_RAM_AUTO	=	1			; select max RAM from video switch
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 
 	IF ARCH_SUB_TYPE EQ ARCH_MIST
 ;----------------------------------------------------------------------------;
@@ -719,7 +710,6 @@ CGA_SNOW_REMOVE	=	0			; disable CGA snow removal
 RAM_TEST_LONG	=	0			; disable long RAM test
 OEM_FONT		=	1			; use OEM style font
 KB_EXT		=	0			; not implemented
-KB_PAUSE_BRK	=	1			; OEM behavior (fits on 8088)
 MARTY_FAST_BOOT	=	0			; faster boot
 		IF ARCH_TYPE EQ ARCH_TURBO
 ;TURBO_TYPE		=	TURBO_STD		; use low = turbo
@@ -846,8 +836,20 @@ ROM_SIZE_K		=	8			; standard ROM size 8K
 	ENDIF
 
 KB_EXT_RELOCATE	=	0			; don't relocate EKB (default)
+EKB_4F_RELOC	=	0			; EKB_INT_15_4F in OPTIONS (default)
+
 	IF KB_EXT EQ 1
 KB_EXT_RELOCATE	=	ROM_SIZE_K GT 8 OR FDC_ENABLE EQ 0
+		IF KB_EXT_RELOCATE EQ 0 AND EKB_INT_15 EQ 1
+EKB_4F_RELOC	=	1			; move EKB_INT_15_4F to INT_12 space
+			IF ARCH_SUB_TYPE EQ ARCH_NEST
+EKB_4F_RELOC	=	2			; move EKB_INT_15_4F to INT_19 space
+				IF CPU_TYPE NE CPU_V20
+EKB_4F_RELOC	=	0			; no room on 8SN for EKB_INT_15_4F
+EKB_E1_PAUSE	=	0			; no room for E1 Pause either
+				ENDIF
+			ENDIF
+		ENDIF
 
 		IF KB_EXT_RELOCATE EQ 0
 ;----------------------------------------------------------------------------;
@@ -7301,6 +7303,26 @@ EKB_INT_15_C0 ENDP
 	EKB_INT_15_C0_CODE			; EKB_INT_15_C0 PROC
 			ENDIF				; /EKB_INT_15_CONF EQ 1
 
+;----------------------------------------------------------------------------;
+; INT 15h, 4Fh - Keyboard Intercept
+;----------------------------------------------------------------------------;
+EKB_INT_15_4F_CODE MACRO
+EKB_INT_15_4F PROC
+	MOV	AH, 04FH				; Keyboard Intercept hook
+	STC						; preset CF if no intercept
+	INT	15H					; if NC, INT 9h ignores keystroke
+	JC	EKB_INT_15_4F_RET			; continue if not intercepted
+	POP	CX					; discard RET
+	JMP	INT_KB_DONE				; key was intercepted, exit
+EKB_INT_15_4F_RET:
+	MOV	AH, AL				; restore AH
+	RET
+EKB_INT_15_4F ENDP
+		ENDM
+			IF EKB_4F_RELOC EQ 2
+	EKB_INT_15_4F_CODE			; EKB_INT_15_4F PROC (see macro)
+			ENDIF
+
 		ENDIF					; /IF KB_EXT EQ 1
 
 
@@ -8628,6 +8650,12 @@ KB_INT_CHECK_FULL:
 			ENDIF
 
 ;----------------------------------------------------------------------------;
+; Basically any non-numeric key ends Alt+000 numeric entry
+;
+INT_KB_DONE_ALT_CLR:
+	MOV	_KB_ALT, 0					; clear Alt+000 sum
+
+;----------------------------------------------------------------------------;
 ; Send EOI, clear E0 (if KB_EXT) and exit
 ;
 INT_KB_DONE:
@@ -8722,7 +8750,7 @@ INT_KB_ALT_AND_CTRL:
 ;
 INT_KB_ALT_NO_CTRL:
 	CMP	AH, 53H					; is keypad Alt+Del?
-	JE	INT_KB_DONE					; exit and discard key
+	JE	INT_KB_DONE_ALT_CLR			; discard key, clear Alt+000 sum
 
 INT_KB_ALT_MAYBE_CTRL:
 ;----------------------------------------------------------------------------;
@@ -8739,7 +8767,6 @@ INT_KB_ALT_MAYBE_CTRL:
 CHECK_TOP_ROW_NUM:
 	CMP	AH, 0DH					; is above '=' scan code?
 	JA	CHECK_ALT_ON
-	MOV	_KB_ALT, CH					; top row or Esc, clear Alt+000 sum
 	CMP	AH, 02H
 	JB	CHECK_ALT_ON_F0				; jump if Esc
 	ADD	AH, 76H
@@ -8750,7 +8777,6 @@ CHECK_TOP_ROW_NUM:
 ; Uses table INT_KB_ALT_SKIP
 ;
 INT_KB_NOT_ALT_000:
-	MOV	_KB_ALT, CH					; non-keypad key, clear Alt+000 sum
 	XCHG	AX, BX					; restore AX
 	MOV	DI, OFFSET INT_KB_ALT_SKIP
 	MOV	CL, 12					; L_INT_KB_ALT_SKIP
@@ -8767,7 +8793,7 @@ CHECK_ALT_ON_F0:
 	MOV	AL, 0F0H					; if found, mark as alt-skip
 	JMP	SHORT KB_INT_IS_PAUSE			; check for pause, put buffer
 			ELSE
-	JMP	SHORT INT_KB_DONE				; if found, skip
+	JMP	SHORT INT_KB_DONE_ALT_CLR		; if found, skip
 CHECK_ALT_ON_F0:
 			ENDIF
 
@@ -13023,6 +13049,9 @@ EKB_INT_16_1 ENDP
 			ASSUME DS:_BDA
 	KB_PUT_BUFFER_CODE			; KB_PUT_BUFFER PROC (see macro)
 			ENDIF
+			IF EKB_4F_RELOC EQ 1
+	EKB_INT_15_4F_CODE		; EKB_INT_15_4F PROC (see macro)
+			ENDIF
 			ENDIF			; /IF KB_EXT EQ 1
 
 
@@ -14230,8 +14259,8 @@ EKB_INT_CHECK_E1:
 	JE	EKB_INT_EXIT_POP_EOI		; if so, discard
 	CMP	AL, KB_NUM_LOCK			; is Pause (45H)?
 	JNE	EKB_INT_E1_TOGGLE			; if not, E1 lost - toggle E1/exit
-	POP	CX					; discard RET
-	JMP	INT_KB_SET_PAUSE			; Pause (no Ctrl needed)
+	MOV	DL, MASK K1CT			; Pause: return as Ctrl-NumLock only
+	RET						;  (no Alt/Shift) so INT 09h pauses
 EKB_INT_E1_TOGGLE:
 			ELSE
 	JNE	EKB_INT_CHECK_FN_KEY
@@ -14653,7 +14682,7 @@ EXT_INT_CS_CHK_ENT:
 	MOV	AH, 0A6H				; set for Alt, exit
 	JMP	SHORT EKB_INT_PUT_BUFFER_AL_F0_1
 
-			IF EKB_INT_15 EQ 1
+			IF EKB_INT_15 EQ 1 AND EKB_4F_RELOC EQ 0
 ;----------------------------------------------------------------------------;
 ; INT 15h, 4Fh - Keyboard Intercept
 ;----------------------------------------------------------------------------;
