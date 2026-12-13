@@ -3480,6 +3480,8 @@ _BDA_SEG	=	KP < 40H >			; BDA Seg 40H
 _BDA_ABS	SEGMENT AT 0H
 		ORG	1AH + _BDA_SEG
 KB_BUF_HD_ABS	DW	?			; 40:1AH Keyboard buffer head ptr
+		ORG	21H + _BDA_SEG
+KB_POST_PKI_ABS	DB	?			; 40:21H POST: KB reset reply (KB_BUF+3)
 		ORG	3EH + _BDA_SEG
 FD_CAL_ST_ABS	FDC_SF <>			; 40:3EH Floppy drive recalibration
 		ORG	40H + _BDA_SEG
@@ -5754,8 +5756,10 @@ POST_KB_RESET PROC
 ;----------------------------------------------------------------------------;
 ; Check if reset scan code was received
 ;
-; Temporary INT_09_POST interrupt will set 4000H flag on BP
-; when IRQ1 is received with successful reset code of 0AAh
+; Temporary INT_09_POST interrupt will set 4000H flag in KB_BUF (not used yet)
+; when IRQ1 is received with successful reset code of 0AAh.
+; Don't use BP for this flag in case INT 10h (or a video ROM) may save and
+; use BP when the KB interrupt occurs.
 ;
 				IF POST_TEST_KB NE 0
 				IF KB_RESET_WAIT_MS NE 0
@@ -5767,10 +5771,11 @@ KB_RESET_TEST:
 	XOR	CX, CX				; just use a loop counter
 KB_RESET_TEST:
 				ENDIF
-	POST_FLAG_TEST  PKI			; KB test flag yet?
-	LOOPZ	KB_RESET_TEST			; Loop until KB flag OR CX is 0 (timeout)
+	MOV	AX, KB_BUF[2]			; AX = PKI flag if reply received, or 0
+	XOR	AH, HIGH (MASK PKI)		; invert PKI flag: 1 = error, 0 = success
+	LOOPNZ	KB_RESET_TEST			; Loop until reply OR CX is 0 (timeout)
 	CLI 						; disable interrupts again
-	POST_FLAG_FLIP  PKI			; invert PKI flag: 1 = error, 0 = success
+	OR	BP, AX				; set PKI flag if no reply
 				ENDIF
 	IO_DELAY 					; additional delay, CX = 0
 
@@ -5795,8 +5800,6 @@ KB_RESET_TEST:
 	JZ	KB_HAPPY				; if so, KB is ready
 	POST_FLAG_SET  PKEY			; otherwise set flag for keyboard error
 				ENDIF				; end Key Stuck test
-				ELSE
-	POST_FLAG_CLR  PKI			; clear any KB error
 				ENDIF
 
 KB_HAPPY:
@@ -8196,11 +8199,9 @@ POST_ERROR_MSG ENDP
 INT_09_POST PROC
 	PUSH	AX
 	PUSH	DS
-			IF EKB_EXT_CHK EQ 1
 			ASSUME DS:_BDA_ABS
 	XOR	AX, AX
 	MOV	DS, AX
-			ENDIF
 	CALL	KB_READ_SCAN			; read scan code, ack and re-enable KB
 	MOV	AL, AH				; AL = scan code
 
@@ -8221,7 +8222,7 @@ EKB_EXT_CHK_DONE:
 			ENDIF				; /IF EKB_EXT_RESET EQ 1
 	CMP	AL, 0AAH
 	JNE	INT_09_POST_DONE			; jump if not expected AAh
-	POST_FLAG_SET PKI				; set POST keyboard test pass flag
+	MOV	KB_POST_PKI_ABS, HIGH (MASK PKI)	; set POST keyboard test pass flag
 INT_09_POST_DONE:
 	JMP	INT_09_POST_EXIT			; INT_0E uses same exit, saves bytes
 INT_09_POST ENDP
@@ -8554,8 +8555,9 @@ INT_KB_DONE_2:
 ;----------------------------------------------------------------------------;
 ; 4. Do scan code to ASCII translation
 ;----------------------------------------------------------------------------;
-KB_INT_CHAR:						; is a regular key ?
-	SHL	AL, 1						; align index for table
+KB_INT_CHAR:						; is a regular key?
+	ROL	AL, 1						; align index for table (break codes
+								;  never shifted for Ins flag)
 			IF KB_FILTER_SC EQ 1 OR KB_EXT EQ 0
 	CMP	AL, L_KEY_SCAN_TBL			; is make/break code valid?
 	JAE	INT_KB_DONE					; if so, discard key and exit
@@ -8563,8 +8565,8 @@ KB_INT_CHAR:						; is a regular key ?
 	TEST	DL, MASK K1LS OR MASK K1RS OR MASK K1AL	; is either shift key or ALT already pressed?
 	JNZ	KB_INT_UC					; if so, use uppercase table
 KB_INT_SHIFT:
-	INC	AX 						; if not shifted, increment
-KB_INT_UC:							;  one to use lower case
+	OR	AL, 1						; if not shifted, use lowercase table
+KB_INT_UC:
 	MOV	BX, OFFSET KEY_SCAN_TBL
 	XLAT	CS:[BX]					; ASCII key in AL = CS:BX[AL]
 	TEST	AL, AL					; a is flag key code?
@@ -8813,7 +8815,6 @@ INT_KB_IS_ALT_000:
 	MOV	AH, _KB_ALT					; AH = partial working byte
 	AAD							; AL = AL + ( AH * 10 )
 	MOV	KB_ALT, AL					; save new working byte to BDA
-	XCHG	AX, BX					; restore AH, AL = 0
 INT_KB_DONE_1:
 	JMP	SHORT INT_KB_DONE				; interrupt complete
 
