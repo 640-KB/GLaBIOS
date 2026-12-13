@@ -7383,6 +7383,10 @@ BOOT_RETRY:
 	MOV	AX, DBW <2, 1>			; AH = 2 (read), AL = 1 sector
 	MOV	BX, OFFSET IPL_TOP		; ES:BX = IPL boot sector offset
 	MOV	CX, DBW <0, 1>			; CH = cyl 0, CL = sec 1
+			IF MBR_CHECK EQ 0 AND INT_19_BOOT_HD EQ 0
+	CWD						; reset DH = head 0, DL=drive 00h (A:)
+	MOV	ES, DX				; reset ES = IPL Segment (0000)
+			ENDIF
 	INT	13H					; read 1 sector into ES:BX
 	JC	INT_19_RESET_FAIL			; retry if failure
 
