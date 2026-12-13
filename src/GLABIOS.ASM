@@ -322,7 +322,7 @@ EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_15_CONF	=	1		; handle INT 15, C0H System Config
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_E1_PAUSE	=	1		; Pause key: discard fake Ctrl (E1 1D), pause
-						;   on E1 xx 45 (+8 bytes... doesn't fit yet)
+						;   on E1 xx 45 (all except 8SN)
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock and Insert keys
@@ -423,7 +423,7 @@ ARCH_SUB_TYPE	EQU	0			; this must always be defined
 ; Configuration for 5150 board
 ;
 ARCH_ID		=	0FFH			; 0xFF=5150
-CASSETTE		=	1			; enable INT 13h cassette
+CASSETTE		=	1			; enable INT 15h cassette
 MBR_CHECK		=	0			; disable MBR check for DOS 1.x
 IPL_SW_FDC		=	1			; Use IPL SW1 for drive count
 TURBO_TYPE		=	TURBO_NONE
@@ -756,7 +756,7 @@ TURBO_TYPE		=	TURBO_REV		; PBTB 1 = turbo (C0h set from PBTB)
 ;
 SW1_FLP		=	01b			; always 2 floppies
 SW1_VID		=	00b			; always off-off (integrated EGA)
-CASSETTE		=	0			; disable INT 13h cassette
+CASSETTE		=	0			; disable INT 15h cassette
 DETECT_EXP		=	0			; disable Expansion Unit
 KB_EXT		=	0			; doesn't support extended KB
 KB_RESET_TWICE	=	0			; clone behavior
@@ -6617,6 +6617,7 @@ DETECT_MEMORY_ERR:
 	PUSH	SI					; preserve SI for TD3300_MEM_CLEAR
 			ENDIF
 	PUSH	BX					; save good RAM size (KB)
+	XCHG	AX, CX				; AX = pattern checked
 	POST_FLAG_SET  PMEM			; set POST Memory error flag
 	CALL	CRLF					; start on new line
 	POST_COL_1	POST_ERR_ERR, RED
@@ -6626,7 +6627,6 @@ DETECT_MEMORY_ERR:
 	MOV	DI, ES				; DI = segment of error
 	JMP	SHORT DETECT_MEMORY_ERR_3	; display only the segment
 DETECT_MEMORY_ERR_2:
-	XCHG	AX, CX				; AX = pattern checked
 	DEC	DI					; move back to last address
 	DEC	DI
 	XOR	AX, ES:[DI]				; determine incorrect bit(s)
@@ -7341,9 +7341,10 @@ EKB_INT_15_4F ENDP
 	BIOS_ORG	0E6F2H, INT_19
 INT_19 PROC
 			IF INT_19_EXP_BOOT EQ 1
-			ASSUME DS:NOTHING, ES:_IPL_SEG
+			ASSUME DS:_IPL_SEG, ES:_IPL_SEG
 	XOR	DX, DX				; DH = head 0, DL=drive 00h (A:)
 	MOV	ES, DX				; ES = IPL Segment (0000)
+	MOV	DS, DX				; DS = 0000 for boot also
 	MOV	DI, OFFSET IVT_1E			; INT 1E vector table address
 	MOV	AX, OFFSET INT_1E 		; INT 1E DBT address
 	CLD						; clear direction for STOS
@@ -12213,8 +12214,8 @@ INT_10_GFX_PIXEL ENDP
 ;		- CR: set cursor to column 0 and go to step 6
 ;		- LF: increment row and go to step 5 to check if scroll is needed
 ;	4. Write the char to the current position (INT 10,A)
-;	5. If new row > last row, scroll up 1 row (INT 10,8).
-;	6. Update cursor position (INT 10,6)
+;	5. If new row > last row, scroll up 1 row (INT 10,6).
+;	6. Update cursor position (INT 10,2)
 ;
 ;----------------------------------------------------------------------------;
 INT_10_E PROC
