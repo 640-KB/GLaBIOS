@@ -322,7 +322,7 @@ EKB_INT_15		=	1		; enable keyboard intercept (if KB_EXT)
 EKB_INT_15_CONF	=	1		; handle INT 15, C0H System Config
 EKB_INT_SR		=	1		; enable SysRq handling (if KB_EXT)
 EKB_E1_PAUSE	=	1		; Pause key: discard fake Ctrl (E1 1D), pause
-						;   on E1 xx 45 (all except 8SN)
+						;   on E1 xx 45
 EKB_INT_16_CHK_AH	=	1		; check for function AH < 10h (+5 bytes)
 EKB_XTRA_KEY	=	1		; handle Intl1/OEM Extra key (+4 bytes)
 KB_ICNS_REP_CHK	=	1		; prevent key repeats on *Lock and Insert keys
@@ -842,12 +842,8 @@ EKB_4F_RELOC	=	0			; EKB_INT_15_4F in OPTIONS (default)
 KB_EXT_RELOCATE	=	ROM_SIZE_K GT 8 OR FDC_ENABLE EQ 0
 		IF KB_EXT_RELOCATE EQ 0 AND EKB_INT_15 EQ 1
 EKB_4F_RELOC	=	1			; move EKB_INT_15_4F to INT_12 space
-			IF ARCH_SUB_TYPE EQ ARCH_NEST
+			IF ARCH_SUB_TYPE EQ ARCH_NEST AND CPU_TYPE EQ CPU_V20
 EKB_4F_RELOC	=	2			; move EKB_INT_15_4F to INT_19 space
-				IF CPU_TYPE NE CPU_V20
-EKB_4F_RELOC	=	0			; no room on 8SN for EKB_INT_15_4F
-EKB_E1_PAUSE	=	0			; no room for E1 Pause either
-				ENDIF
 			ENDIF
 		ENDIF
 
@@ -10829,7 +10825,7 @@ INT_10_0_DETECT_DONE:
 	MOV	BYTE PTR VID_BUF_SZ[1], AH	; write BDA video page size
 	SUB	DX, CGA_CTRL-CGA_IDX		; DX = 6845 index register port
 	MOV	VID_PORT, DX			; write BDA video I/O port
-	MOV	BP, BX				; save video mode to BP
+	PUSH	BX					; save video mode
 
 ;----------------------------------------------------------------------------;
 ; Fill video regen/memory
@@ -10863,7 +10859,7 @@ INT_10_0_CRTC_LOOP:
 ;----------------------------------------------------------------------------;
 ; Send mode and color bytes to display adapter
 ;
-	XCHG	AX, BP				; AL = new video mode
+	POP	AX					; AL = new video mode
 	CMP	AL, 6					; is CGA color gfx mode?
 	MOV	AH, VID_CSGFX <>			; use for 640x200 mode 6
 	JE	INT_10_0_COLOR_BYTE		; jump if so
