@@ -1586,9 +1586,9 @@ KBFLAGS2 RECORD	K2IN:1,K2CL:1,K2NL:1,K2SL:1,K2PA:1,K2SQ:1,K2LA:1,K2LC:1
 ;----------------------------------------------------------------------------;
 ;          84218421
 ; 	    |7 	    	- KERD	read ID in process
-; 	    | 6 	    	- KEFI	last char was first ID char (AT) /
+; 	    | 6 	    	- KEFI	last char was first ID char (AT)
+; 	    |  5	    	- KENL	force num-lock if Rd ID & KBX (AT) /
 ; 	    					  Pause/Break/PrtSc bit (if EKB_ASSUME_EXT)
-; 	    |  5	    	- KENL	force num-lock if Rd ID & KBX
 ; 	    |   4    	- KEEN	101/102 enhanced keyboard installed
 ; 	    |    3   	- KERA	right ALT key depressed
 ; 	    |     2  	- KERC	right CTRL key depressed
@@ -1603,11 +1603,11 @@ KBFLAGS3 RECORD	KERD:1,KEFI:1,KENL:1,KEEN:1,KERA:1,KERC:1,KEE0:1,KEE1:1
 ; (first E0/E1 code or EAh reset byte) and selects the 101-key behavior for
 ; Ctrl+NumLock, Ctrl+ScrollLock and Shift+PrtSc. It aliases KEEN unless
 ; EKB_ASSUME_EXT - in which case KEEN is set at POST and KB_EKB_SEEN instead
-; aliases KEFI (otherwise unused on XTs), so 83/84-key keyboards still
+; aliases KENL (otherwise unused on XTs), so 83/84-key keyboards still
 ; Pause/Break/PrtSc as expected.
 ;
 	IF EKB_ASSUME_EXT EQ 1
-KB_EKB_SEEN	=	MASK KEFI		; KEFI selects 101-key behavior for the 3 cases
+KB_EKB_SEEN	=	MASK KENL		; KENL selects 101-key behavior for the 3 cases
 	ELSE
 KB_EKB_SEEN	=	MASK KEEN		; KEEN used for both (standard behavior)
 	ENDIF
@@ -4797,16 +4797,19 @@ SETTINGS_CPQ:
 SETTINGS_5160:
 	AND	AL, NOT MASK PBSW			; set bit 3 = 0 for low switch select
 	OUT	PPI_B, AL
+			IF CPU_TYPE	EQ CPU_V20
+	IN	AL, PPI_C 				; get low switches
+	ROR4	CL					; CL(h) = PPI low switches
+	POP	AX					; get original port settings, bit 3 is
+	PUSH	AX					;  already 1 (high switch, PPI_B_BOOT)
+			ELSE
 	XCHG	AX, DX	 			; save port settings
 	IN	AL, PPI_C 				; get low switches
-			IF CPU_TYPE	EQ CPU_V20
-	ROR4	CL					; CL(h) = PPI low switches
-			ELSE
 	AND	AL, MASK MBRAM OR MASK FPU OR MASK IPL ; isolate MB RAM and FPU bits
 							; save to DL
-			ENDIF
 	XCHG	AX, DX				; get port settings
 	OR	AL, MASK PBSW 			; set bit 3 = 1 for high switch select
+			ENDIF
 	OUT	PPI_B, AL
 	IN	AL, PPI_C 				; get high switches
 			IF CPU_TYPE	EQ CPU_V20
@@ -5400,8 +5403,8 @@ TD_DONE_ZERO_ALL_RAM:
 TD3300_MEM_CLEAR ENDP
 		ENDM
 
-		IF ROM_SIZE_K LE 8 OR KB_EXT EQ 0
-	TD3300_MEM_CLEAR_CODE			; (relocated to ROM_TOP if ROM_SIZE > 8)
+		IF KB_EXT_RELOCATE EQ 0
+	TD3300_MEM_CLEAR_CODE			; (relocated with EKB if KB_EXT_RELOCATE)
 		ENDIF
 			ENDIF				; END EQ TD_UPMEM
 			ENDIF				; END EQ ARCH_TD3300
@@ -7299,7 +7302,7 @@ EKB_INT_15_C0 PROC
 	IRET_F
 EKB_INT_15_C0 ENDP
 		ENDM
-			IF EKB_INT_15_CONF EQ 1 AND ARCH_SUB_TYPE NE ARCH_NEST
+			IF EKB_INT_15_CONF EQ 1 AND (ARCH_SUB_TYPE NE ARCH_NEST OR KB_EXT_RELOCATE NE 0)
 	EKB_INT_15_C0_CODE			; EKB_INT_15_C0 PROC
 			ENDIF				; /EKB_INT_15_CONF EQ 1
 
@@ -13039,7 +13042,7 @@ KB_WAIT_READ_KEY ENDP
 ; Handle INT 15,C0 - Return System Configuration Parameters (relocated for N3)
 ; https://stanislavs.org/helppc/int_15-c0.html
 ;----------------------------------------------------------------------------;
-			IF EKB_INT_15_CONF EQ 1 AND ARCH_SUB_TYPE EQ ARCH_NEST
+			IF EKB_INT_15_CONF EQ 1 AND ARCH_SUB_TYPE EQ ARCH_NEST AND KB_EXT_RELOCATE EQ 0
 	EKB_INT_15_C0_CODE		; (see macro)
 			ENDIF
 
@@ -14715,7 +14718,7 @@ EKB_INT_09 ENDP
 			ASSUME DS:NOTHING
 		ENDIF
 
-		IF ARCH_TYPE EQ ARCH_TD3300 AND ROM_SIZE_K GT 8
+		IF ARCH_TYPE EQ ARCH_TD3300 AND KB_EXT_RELOCATE NE 0
 		IF TD_UPMEM EQ 1
 ;----------------------------------------------------------------------------;
 ; TD3300A upper memory bank check/clear (relocated using TD3300_MEM_CLEAR_CODE)
