@@ -4,7 +4,7 @@ A modern, scratch-built, open-source alternative BIOS for vintage PC, XT, 8088 C
 
 Copyright &copy; 2022-2026, [640KB](mailto:640kb@glabios.org) and contributors.
 
-## Version 0.8 (current):
+## Version 0.8.0 RELEASE:
 
 [Download ROMs](https://github.com/640-KB/GLaBIOS/releases)
 
