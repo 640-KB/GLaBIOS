@@ -13861,13 +13861,9 @@ HELLO_TAG0:
 ;----------------------------------------------------------------------------;
 ; Three additional random taglines
 ;
-TAG1		DB	'On the leading trailing edge', 0
-TAG2		DB	'Abort, Retry, Succeed', 0
+TAG1		DB	'Every bit counts', 0
+TAG2		DB	'ROM wasn''t built in a day', 0
 TAG3		DB	'When life gives you lemonade', 0
-;		DB	'Ready to believe you', 0
-;		DB	'An Energy Star Foe', 0
-;		DB	'Now 97% asbestos-free', 0
-;		DB	'Ought to be enough for anybody', 0
 
 ;----------------------------------------------------------------------------;
 ; Offset table for taglines
