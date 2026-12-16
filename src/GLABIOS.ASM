@@ -1236,7 +1236,8 @@ FDC_ST_SENSE	EQU	0FFH 			; Sense operation failed
 ; Trivial RAM / data patterns
 RAM_TEST_1		EQU 	1001010110100101B	; Simple RAM test 095A5H
 RAM_TEST_2		EQU 	0111001100011101B	; Alternate RAM test 0731DH
-RAM_TEST		=	RAM_TEST_2		; pick one
+RAM_TEST_3		EQU 	0111001100011100B	; Odd number of 1s in both bytes 0731CH
+RAM_TEST		=	RAM_TEST_3		; pick one (odd, so 0 tests the other parity)
 REG_TEST		=	RAM_TEST_2		; pick one (MSB must be 0)
 MAGIC_WORD		EQU	0AA55H		; Magic Word used for option ROM, IPL device
 
