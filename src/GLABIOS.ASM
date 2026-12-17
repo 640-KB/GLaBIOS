@@ -310,9 +310,9 @@ INT_10_OEM_QUIRKS	=	0		; 1 = replicate OEM BIOS quirks:
 						; 0 = clone/fixed behavior
 FE_CONF_LOCK	=	1		; lock FE2010 config register after init
 ROM_SCAN_ALIGN	=	1		; option ROM scan aligns to 2K boundaries
-ROM_SCAN_IMR	=	2		; IMR after each option ROM init: 0=leave
-						;  as is (OEM), 1=reset btwn ROM INITs (GB),
-						;  2=AND with the saved IMR (merge them)
+ROM_SCAN_IMR	=	2		; Option ROM inits: 0=can mask or unmask IRQs
+						;  (not recommended), 1=can neither mask nor unmask
+						;  IRQs, 2=can only unmask but not mask IRQs
 FEATURE_BYTES	=	1		; include build options in build binary
 EKB_EXT_RESET	=	1		; handle EAh extended keyboard reset byte
 EKB_EXT_CHK		=	0		; set/save BDA extended keyboard flags on boot
@@ -435,7 +435,6 @@ INT_10_SCR_COLCHK	=	0			; consistent with 5150 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
-ROM_SCAN_IMR	=	0			; OEM behavior
 POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	ENDIF
 
@@ -452,7 +451,6 @@ INT_10_SCR_COLCHK	=	0			; consistent with 5160 behavior
 KB_CTLALT_CS	=	1			; OEM behavior
 KB_KEY_BUF_EMPTY	=	1			; OEM behavior
 INT_10_OEM_QUIRKS	=	1			; OEM behavior
-ROM_SCAN_IMR	=	0			; OEM behavior
 POST_TEST_VID_MEM	=	1			; POST MDA/CGA ram test
 	IF ARCH_SUB_TYPE EQ ARCH_5160v2 OR KB_EXT EQ 1
 IPL_SW_FDC		=	0			; Don't use IPL SW1 for drive count
